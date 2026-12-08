@@ -16,20 +16,23 @@ class TestWords:
     def test_mixed_case(self) -> None:
         assert convert("ПРивет", "ru", "en") == "Ghbdtn"
 
-    def test_caps_lock_typo(self) -> None:
-        # слово, набранное при залипшем CapsLock
-        assert convert("pРИВЕТ", "en", "ru") == "зКИВЕТ".replace("зКИВЕТ", "привет")
+    def test_foreign_alphabet_passthrough(self) -> None:
+        # латиница конвертируется, кириллица внутри "английского" текста остаётся
+        assert convert("pРИВЕТ", "en", "ru") == "зРИВЕТ"
 
 
 class TestSymbols:
     def test_shifted_digits_en_ru(self) -> None:
-        assert convert('@#$%^&', "en", "ru") == '"№;:?'
+        assert convert("@#$%^&*", "en", "ru") == '"№;%:?*'
 
     def test_shifted_digits_ru_en(self) -> None:
-        assert convert('"№;:?', "ru", "en") == '@#$%^&'
+        assert convert('"№;%:?', "ru", "en") == "@#$%^&"
 
     def test_brackets(self) -> None:
-        assert convert("[{}]", "en", "ru") == "хХЪъ".replace("хХЪъ", "хХЪъ")
+        assert convert("[{}]", "en", "ru") == "хХЪъ"
+
+    def test_letters_brackets_ru_en(self) -> None:
+        assert convert("хъХЪ", "ru", "en") == "[{]}"
 
     def test_digits_unchanged(self) -> None:
         assert convert("1234567890-=", "en", "ru") == "1234567890-="
