@@ -1,0 +1,356 @@
+"""Низкоуровневый хук клавиатуры (WH_KEYBOARD_LL) и буфер набранного слова.
+
+Работает только на Windows. На других платформах импорт безопасен, но
+start() поднимает RuntimeError.
+
+Архитектура:
+- KeyboardHook крутит message loop в отдельном потоке;
+- WordBuffer накапливает физические VK/scan и отдаёт «слово» по разделителю;
+- активная раскладка читается через GetKeyboardLayout (foreground thread).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import dataclasses
+import logging
+import sys
+import threading
+import time
+from collections.abc import Callable
+from ctypes import wintypes
+from typing import Any, Literal
+
+logger = logging.getLogger(__name__)
+
+# --- WinAPI constants (локальные, без зависимости от win32con при импорте) ---
+WH_KEYBOARD_LL = 13
+WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
+WM_SYSKEYDOWN = 0x0104
+WM_SYSKEYUP = 0x0105
+WM_QUIT = 0x0012
+HC_ACTION = 0
+LLKHF_INJECTED = 0x10
+LLKHF_EXTENDED = 0x01
+LLKHF_UP = 0x80
+
+VK_BACK = 0x08
+VK_TAB = 0x09
+VK_RETURN = 0x0D
+VK_SHIFT = 0x10
+VK_CONTROL = 0x11
+VK_MENU = 0x12  # Alt
+VK_CAPITAL = 0x14
+VK_ESCAPE = 0x1B
+VK_SPACE = 0x20
+VK_LEFT = 0x25
+VK_UP = 0x26
+VK_RIGHT = 0x27
+VK_DOWN = 0x28
+VK_DELETE = 0x2E
+VK_LSHIFT = 0xA0
+VK_RSHIFT = 0xA1
+VK_LCONTROL = 0xA2
+VK_RCONTROL = 0xA3
+VK_LMENU = 0xA4
+VK_RMENU = 0xA5
+VK_PACKET = 0xE7  # unicode via SendInput
+
+# разделители слова (VK)
+_WORD_BREAKERS: frozenset[int] = frozenset(
+    {
+        VK_SPACE,
+        VK_RETURN,
+        VK_TAB,
+        VK_ESCAPE,
+        # пунктуация как VK часто совпадает с OEM; пробел/enter достаточно
+        # для автозамены по пробелу; остальное сбросит буфер через is_printable
+    }
+)
+
+# модификаторы — не попадают в буфер слова
+_MODIFIERS: frozenset[int] = frozenset(
+    {
+        VK_SHIFT,
+        VK_CONTROL,
+        VK_MENU,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LMENU,
+        VK_RMENU,
+        VK_CAPITAL,
+    }
+)
+
+
+if sys.platform == "win32":
+    class KBDLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("vkCode", wintypes.DWORD),
+            ("scanCode", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    LowLevelKeyboardProc = ctypes.WINFUNCTYPE(
+        ctypes.c_long,  # LRESULT
+        ctypes.c_int,  # nCode
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    )
+else:
+    KBDLLHOOKSTRUCT = None  # type: ignore[misc, assignment]
+    LowLevelKeyboardProc = None  # type: ignore[misc, assignment]
+
+
+EventKind = Literal["down", "up"]
+
+
+@dataclasses.dataclass(frozen=True)
+class KeyEvent:
+    """Одно событие с хука (без символа — только физика)."""
+
+    kind: EventKind
+    vk: int
+    scan: int
+    injected: bool
+    extended: bool
+    time_ms: int
+
+
+@dataclasses.dataclass
+class WordBuffer:
+    """Буфер набранного слова по физическим VK.
+
+    Хранит последовательность VK printable-клавиш до разделителя.
+    Не знает про раскладку — символ получается снаружи через layout-карту.
+    """
+
+    max_len: int = 64
+    _vks: list[int] = dataclasses.field(default_factory=list, init=False)
+    _last_activity: float = dataclasses.field(default_factory=time.monotonic, init=False)
+
+    def push(self, vk: int) -> None:
+        """Добавить VK в буфер (Backspace стирает последний)."""
+        self._last_activity = time.monotonic()
+        if vk == VK_BACK:
+            if self._vks:
+                self._vks.pop()
+            return
+        if vk in _MODIFIERS or vk in _WORD_BREAKERS:
+            return
+        if not _is_printable_vk(vk):
+            # стрелки, F-клавиши и т.п. — сброс (пользователь ушёл из слова)
+            self.clear()
+            return
+        if len(self._vks) >= self.max_len:
+            self._vks.pop(0)
+        self._vks.append(vk)
+
+    def on_breaker(self) -> list[int]:
+        """Разделитель: вернуть накопленные VK и очистить буфер."""
+        word = list(self._vks)
+        self.clear()
+        return word
+
+    def clear(self) -> None:
+        self._vks.clear()
+        self._last_activity = time.monotonic()
+
+    @property
+    def vks(self) -> list[int]:
+        return list(self._vks)
+
+    @property
+    def length(self) -> int:
+        return len(self._vks)
+
+    def idle_seconds(self) -> float:
+        return time.monotonic() - self._last_activity
+
+
+def _is_printable_vk(vk: int) -> bool:
+    """Грубая эвристика: буквы/цифры/OEM-символы (без стрелок и F-клавиш)."""
+    if 0x30 <= vk <= 0x5A:  # 0-9 A-Z
+        return True
+    if 0xBA <= vk <= 0xC0:  # OEM 1-7, comma, period...
+        return True
+    if 0xDB <= vk <= 0xDF:  # OEM 4-6, 8
+        return True
+    if 0xE2 <= vk <= 0xE4:  # OEM 102 etc.
+        return True
+    return False
+
+
+def get_foreground_layout_lang() -> Literal["en", "ru"] | None:
+    """Определить язык раскладки активного окна (en/ru) или None.
+
+    LANGID: младшие 10 бит HKL. 0x0409 = en-US, 0x0419 = ru-RU.
+    """
+    if sys.platform != "win32":
+        return None
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    tid = user32.GetWindowThreadProcessId(hwnd, None)
+    hkl = user32.GetKeyboardLayout(tid)
+    lang_id = hkl & 0xFFFF
+    if lang_id == 0x0409:
+        return "en"
+    if lang_id == 0x0419:
+        return "ru"
+    # другие раскладки пока не поддерживаем явно
+    return None
+
+
+class KeyboardHook:
+    """WH_KEYBOARD_LL в отдельном потоке + WordBuffer.
+
+    callback(event, word_vks | None):
+      - на каждый down/up вызывается с event;
+      - если на down сработал разделитель слова, word_vks — список VK слова
+        (без самого разделителя).
+    """
+
+    def __init__(
+        self,
+        on_event: Callable[[KeyEvent, list[int] | None], None] | None = None,
+        *,
+        ignore_injected: bool = True,
+        hung_timeout_ms: int = 50,
+    ) -> None:
+        self._on_event = on_event
+        self._ignore_injected = ignore_injected
+        self._hung_timeout_ms = hung_timeout_ms
+        self._buffer = WordBuffer()
+        self._thread: threading.Thread | None = None
+        self._hook_id: int = 0
+        self._proc: Any = None  # удерживаем ссылку на callback от GC
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._lock = threading.Lock()
+
+    @property
+    def buffer(self) -> WordBuffer:
+        return self._buffer
+
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        if sys.platform != "win32":
+            raise RuntimeError("KeyboardHook доступен только на Windows")
+        if self.is_running:
+            return
+        self._stop.clear()
+        self._ready.clear()
+        self._thread = threading.Thread(target=self._run, name="kb-hook", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(timeout=5.0):
+            raise RuntimeError("не удалось установить WH_KEYBOARD_LL за 5 с")
+
+    def stop(self) -> None:
+        self._stop.set()
+        if sys.platform == "win32" and self._hook_id:
+            # разбудить GetMessage
+            ctypes.windll.user32.PostThreadMessageW(
+                self._thread.ident if self._thread else 0,  # type: ignore[arg-type]
+                WM_QUIT,
+                0,
+                0,
+            )
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+        self._hook_id = 0
+        self._proc = None
+
+    def _run(self) -> None:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+
+        @LowLevelKeyboardProc
+        def _proc(n_code: int, w_param: int, l_param: int) -> int:
+            if n_code == HC_ACTION:
+                try:
+                    self._handle(w_param, l_param)
+                except Exception:
+                    logger.exception("ошибка в обработчике хука")
+            return user32.CallNextHookEx(self._hook_id, n_code, w_param, l_param)
+
+        self._proc = _proc  # anti-GC
+        self._hook_id = user32.SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            self._proc,
+            kernel32.GetModuleHandleW(None),
+            0,
+        )
+        if not self._hook_id:
+            err = kernel32.GetLastError()
+            logger.error("SetWindowsHookExW failed: %s", err)
+            self._ready.set()
+            return
+        self._ready.set()
+        logger.info("WH_KEYBOARD_LL установлен (id=%s)", self._hook_id)
+
+        # message loop — обязателен для LL-хука
+        msg = wintypes.MSG()
+        while not self._stop.is_set():
+            # таймаут через Peek, чтобы реагировать на stop
+            has = user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1)  # PM_REMOVE=1
+            if has:
+                if msg.message == WM_QUIT:
+                    break
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+            else:
+                time.sleep(0.01)
+
+        if self._hook_id:
+            user32.UnhookWindowsHookEx(self._hook_id)
+            logger.info("WH_KEYBOARD_LL снят")
+            self._hook_id = 0
+
+    def _handle(self, w_param: int, l_param: int) -> None:
+        kb = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+        injected = bool(kb.flags & LLKHF_INJECTED)
+        if self._ignore_injected and injected:
+            return
+
+        kind: EventKind = "up" if w_param in (WM_KEYUP, WM_SYSKEYUP) else "down"
+        event = KeyEvent(
+            kind=kind,
+            vk=int(kb.vkCode),
+            scan=int(kb.scanCode),
+            injected=injected,
+            extended=bool(kb.flags & LLKHF_EXTENDED),
+            time_ms=int(kb.time),
+        )
+
+        word_vks: list[int] | None = None
+        if kind == "down":
+            with self._lock:
+                if event.vk in _WORD_BREAKERS:
+                    word_vks = self._buffer.on_breaker() or None
+                else:
+                    self._buffer.push(event.vk)
+
+        if self._on_event is not None:
+            # не блокируем цепочку хуков дольше hung_timeout
+            start = time.perf_counter()
+            try:
+                self._on_event(event, word_vks)
+            finally:
+                elapsed_ms = (time.perf_counter() - start) * 1000
+                if elapsed_ms > self._hung_timeout_ms:
+                    logger.warning(
+                        "обработчик хука занял %.0f ms (лимит %s)",
+                        elapsed_ms,
+                        self._hung_timeout_ms,
+                    )

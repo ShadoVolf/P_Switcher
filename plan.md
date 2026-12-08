@@ -37,7 +37,7 @@ tests/         # pytest, только ядро + конвертация/дифф
 - [x] **5. Текстовые операции** — ПРОПИСНЫЕ / строчные / Как в предложениях / Каждое Слово / иНВЕРТИРОВАТЬ, транслит RU↔EN (ГОСТ 7.79-2000 Б), дифф правок (EditSpan) для окна подтверждения. [#5](https://github.com/ShadoVolf/P_Switcher/issues/5) ✅ 2026-12-08
 
 ### Этап 2. Windows-слой
-- [ ] **6. Хук клавиатуры** — `WH_KEYBOARD_LL` через ctypes/pywin32, свой поток, буфер физической клавиатуры (по скан/VK-кодам), определение активной раскладки (`GetKeyboardLayout`), устойчивость к зависшим окнам (таймаут). [#6](https://github.com/ShadoVolf/P_Switcher/issues/6)
+- [x] **6. Хук клавиатуры** — `WH_KEYBOARD_LL` (ctypes), отдельный поток + message loop, `WordBuffer` по VK, `GetKeyboardLayout` (en/ru), таймаут обработчика, игнор injected. [#6](https://github.com/ShadoVolf/P_Switcher/issues/6) ✅ 2026-12-08
 - [ ] **7. Эмуляция ввода** — `SendInput`: стирание набранного слова (Backspace), печать заново в нужной раскладке; отмена замены, если пользователь продолжил набор. [#7](https://github.com/ShadoVolf/P_Switcher/issues/7)
 - [ ] **8. Буфер обмена** — захват выделенного (Ctrl+C) и вставка (Ctrl+V) с сохранением и восстановлением прежнего содержимого, история буфера (текст + изображения), учёт исключений менеджеров паролей. [#8](https://github.com/ShadoVolf/P_Switcher/issues/8)
 
