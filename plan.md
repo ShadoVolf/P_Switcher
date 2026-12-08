@@ -29,7 +29,7 @@ tests/         # pytest, только ядро + конвертация/дифф
 
 ### Этап 0. Фундамент
 - [x] **1. Каркас проекта** — структура пакетов, `pyproject.toml`, ruff + mypy, pytest, GitHub Actions CI (lint + тесты на каждый push/PR). [#1](https://github.com/ShadoVolf/P_Switcher/issues/1) ✅ 2026-12-08, коммиты af83305, cf9a2b5
-- [ ] **2. README и лицензия** — возможности, установка, ограничения (UIPI, игры, консоли), лицензия MIT, обновлённый `.gitignore`. [#2](https://github.com/ShadoVolf/P_Switcher/issues/2)
+- [x] **2. README и лицензия** — возможности, установка, ограничения (UIPI, игры, консоли), лицензия MIT, обновлённый `.gitignore`. [#2](https://github.com/ShadoVolf/P_Switcher/issues/2) ✅ 2026-12-08, коммит e9799ec
 
 ### Этап 1. Ядро раскладки
 - [ ] **3. Карта раскладок EN↔RU** — соответствие виртуальных клавиш и символов для en-US и ru-RU (строчные, ПРОПИСНЫЕ, цифры/символы с Shift), конвертация строк, в обе стороны. [#3](https://github.com/ShadoVolf/P_Switcher/issues/3)
