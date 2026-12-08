@@ -14,7 +14,7 @@ class TestWords:
         assert convert("GHBDTN", "en", "ru") == "ПРИВЕТ"
 
     def test_mixed_case(self) -> None:
-        assert convert("ПРивет", "ru", "en") == "Ghbdtn"
+        assert convert("ПРивет", "ru", "en") == "GHbdtn"
 
     def test_foreign_alphabet_passthrough(self) -> None:
         # латиница конвертируется, кириллица внутри "английского" текста остаётся
@@ -32,7 +32,8 @@ class TestSymbols:
         assert convert("[{}]", "en", "ru") == "хХЪъ"
 
     def test_letters_brackets_ru_en(self) -> None:
-        assert convert("хъХЪ", "ru", "en") == "[{]}"
+        # хъ = [] (без Shift), ХЪ = {} (с Shift)
+        assert convert("хъХЪ", "ru", "en") == "[]{}"
 
     def test_digits_unchanged(self) -> None:
         assert convert("1234567890-=", "en", "ru") == "1234567890-="
@@ -41,7 +42,7 @@ class TestSymbols:
         assert convert("øü§", "en", "ru") == "øü§"
 
     def test_space_and_newline_unchanged(self) -> None:
-        assert convert("gh bd\ntn", "en", "ru") == "пр ив\netн"
+        assert convert("gh bd\ntn", "en", "ru") == "пр ив\nет"
 
 
 class TestRoundtrip:

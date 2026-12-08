@@ -65,17 +65,21 @@ class Detector:
         self._config = config if config is not None else DetectorConfig()
 
     def decide(self, word: str, current: Language) -> Decision:
-        """Решение для набранного слова при текущей раскладке `current`."""
+        """Решение для набранного слова при текущей раскладке `current`.
+
+        Регистр не влияет на решение: проверка и перекладка идут по lower().
+        """
         if len(word) < self._config.min_word_len:
             return "keep"
-        if word.lower() in self._config.excluded_words:
+        lower = word.lower()
+        if lower in self._config.excluded_words:
             return "keep"
-        if word.lower() in self._freq[current]:
+        if lower in self._freq[current]:
             return "keep"
         target: Language = "ru" if current == "en" else "en"
-        converted = convert(word, current, target)
-        if converted == word:
+        converted = convert(lower, current, target)
+        if converted == lower:
             return "keep"
-        if converted.lower() in self._freq[target]:
+        if converted in self._freq[target]:
             return "convert"
         return "keep"

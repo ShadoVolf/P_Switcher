@@ -53,15 +53,17 @@ class TestDecide:
 class TestBundledData:
     def test_ru_dictionary_loaded(self) -> None:
         freq = load_bundled_frequencies("ru")
-        assert len(freq) >= 2000
+        assert len(freq) >= 40_000
         assert "привет" in freq
 
     def test_en_dictionary_loaded(self) -> None:
         freq = load_bundled_frequencies("en")
-        assert len(freq) >= 2000
+        assert len(freq) >= 40_000
         assert "hello" in freq
 
     def test_real_detector_converts_ghbdtn(self) -> None:
         d = Detector({lang: load_bundled_frequencies(lang) for lang in ("en", "ru")})
         assert d.decide("ghbdtn", "en") == "convert"
+        assert d.decide("Ghbdtn", "en") == "convert"
         assert d.decide("привет", "ru") == "keep"
+        assert d.decide("ПРивет", "ru") == "keep"
