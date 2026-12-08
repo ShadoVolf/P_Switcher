@@ -28,7 +28,7 @@ tests/         # pytest, только ядро + конвертация/дифф
 Каждая задача = issue. Выполнение задачи = коммит с `(#{номер})` в сообщении + отметка ✅ и ссылка на issue в этом файле.
 
 ### Этап 0. Фундамент
-- [ ] **1. Каркас проекта** — структура пакетов, `pyproject.toml`, ruff + mypy, pytest, GitHub Actions CI (lint + тесты на каждый push/PR). [#1](https://github.com/ShadoVolf/P_Switcher/issues/1)
+- [x] **1. Каркас проекта** — структура пакетов, `pyproject.toml`, ruff + mypy, pytest, GitHub Actions CI (lint + тесты на каждый push/PR). [#1](https://github.com/ShadoVolf/P_Switcher/issues/1) ✅ 2026-12-08, коммиты af83305, cf9a2b5
 - [ ] **2. README и лицензия** — возможности, установка, ограничения (UIPI, игры, консоли), лицензия MIT, обновлённый `.gitignore`. [#2](https://github.com/ShadoVolf/P_Switcher/issues/2)
 
 ### Этап 1. Ядро раскладки
