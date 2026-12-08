@@ -3,6 +3,18 @@
 Тонкая обёртка над WinAPI (pywin32/ctypes) без бизнес-логики.
 """
 
+from pswitcher.win.clipboard import (
+    ClipboardHistory,
+    ClipboardSnapshot,
+    HistoryEntry,
+    get_foreground_process_name,
+    get_text,
+    is_password_manager_foreground,
+    restore,
+    set_text,
+    snapshot,
+    temporary_text,
+)
 from pswitcher.win.keyboard_hook import (
     KeyEvent,
     KeyboardHook,
@@ -21,6 +33,16 @@ from pswitcher.win.send_input import (
 )
 
 __all__ = [
+    "ClipboardHistory",
+    "ClipboardSnapshot",
+    "HistoryEntry",
+    "get_foreground_process_name",
+    "get_text",
+    "is_password_manager_foreground",
+    "restore",
+    "set_text",
+    "snapshot",
+    "temporary_text",
     "KeyEvent",
     "KeyboardHook",
     "WordBuffer",
