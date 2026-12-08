@@ -42,7 +42,7 @@ tests/         # pytest, только ядро + конвертация/дифф
 - [x] **8. Буфер обмена** — get/set Unicode, snapshot/restore, temporary_text, ClipboardHistory, исключения password managers. [#8](https://github.com/ShadoVolf/P_Switcher/issues/8) ✅ 2026-12-08
 
 ### Этап 3. Автозамена и горячие клавиши
-- [ ] **9. Автозамена по пробелу** — `ghbdtn` → `привет`; «ПРивет» → «Привет»; исправление набранного при залипшем CapsLock (с его выключением); отмена при продолжении набора. [#9](https://github.com/ShadoVolf/P_Switcher/issues/9)
+- [x] **9. Автозамена по пробелу** — AutoReplace + vk_map: convert/fix_case, регистр, детектор; отмена через ReplacementSession. [#9](https://github.com/ShadoVolf/P_Switcher/issues/9) ✅ 2026-12-08
 - [ ] **10. Горячие клавиши** — Pause: конвертация последнего слова; Shift+Pause: выделенный текст (повторное нажатие возвращает); правый Ctrl: EN↔RU; Ctrl+Alt+Insert: вкл/выкл автопереключения. Все сочетания настраиваемые. [#10](https://github.com/ShadoVolf/P_Switcher/issues/10)
 - [ ] **11. Исключения** — список приложений-исключений (по exe; по умолчанию менеджеры паролей), слова-исключения, добавление слова в исключения из трея. [#11](https://github.com/ShadoVolf/P_Switcher/issues/11)
 
