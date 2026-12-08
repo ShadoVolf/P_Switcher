@@ -38,7 +38,7 @@ tests/         # pytest, только ядро + конвертация/дифф
 
 ### Этап 2. Windows-слой
 - [x] **6. Хук клавиатуры** — `WH_KEYBOARD_LL` (ctypes), отдельный поток + message loop, `WordBuffer` по VK, `GetKeyboardLayout` (en/ru), таймаут обработчика, игнор injected. [#6](https://github.com/ShadoVolf/P_Switcher/issues/6) ✅ 2026-12-08
-- [ ] **7. Эмуляция ввода** — `SendInput`: стирание набранного слова (Backspace), печать заново в нужной раскладке; отмена замены, если пользователь продолжил набор. [#7](https://github.com/ShadoVolf/P_Switcher/issues/7)
+- [x] **7. Эмуляция ввода** — `SendInput` (Unicode + Backspace), `replace_word`, отмена при живом вводе, `apply_case_pattern`. [#7](https://github.com/ShadoVolf/P_Switcher/issues/7) ✅ 2026-12-08
 - [ ] **8. Буфер обмена** — захват выделенного (Ctrl+C) и вставка (Ctrl+V) с сохранением и восстановлением прежнего содержимого, история буфера (текст + изображения), учёт исключений менеджеров паролей. [#8](https://github.com/ShadoVolf/P_Switcher/issues/8)
 
 ### Этап 3. Автозамена и горячие клавиши

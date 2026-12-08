@@ -1,0 +1,254 @@
+"""Эмуляция ввода через SendInput: Backspace и печать Unicode.
+
+Используется для автозамены слова: стереть N символов, напечатать
+исправленный текст. Все события помечаются dwExtraInfo = INJECTED_MARKER,
+чтобы KeyboardHook мог их игнорировать (LLKHF_INJECTED тоже ставится
+системой, но маркер — дополнительная страховка).
+
+На non-Windows модуль импортируется, но send_* поднимают RuntimeError.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import dataclasses
+import logging
+import sys
+import threading
+import time
+from typing import Callable
+
+logger = logging.getLogger(__name__)
+
+# --- constants ---
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+KEYEVENTF_EXTENDEDKEY = 0x0001
+
+VK_BACK = 0x08
+VK_SHIFT = 0x10
+VK_CONTROL = 0x11
+VK_MENU = 0x12
+VK_CAPITAL = 0x14
+VK_LSHIFT = 0xA0
+VK_RSHIFT = 0xA1
+
+#: маркер в dwExtraInfo наших синтетических событий
+INJECTED_MARKER = 0x50535748  # 'PSWH'
+
+ULONG_PTR = ctypes.c_size_t
+
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = (
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        )
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = (
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        )
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = (
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        )
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = (
+            ("ki", KEYBDINPUT),
+            ("mi", MOUSEINPUT),
+            ("hi", HARDWAREINPUT),
+        )
+
+    class INPUT(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = (
+            ("type", wintypes.DWORD),
+            ("u", _INPUTUNION),
+        )
+
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _SendInput = _user32.SendInput
+    _SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+    _SendInput.restype = wintypes.UINT
+else:
+    KEYBDINPUT = None  # type: ignore[misc, assignment]
+    INPUT = None  # type: ignore[misc, assignment]
+    _SendInput = None
+
+
+def _require_win32() -> None:
+    if sys.platform != "win32":
+        raise RuntimeError("SendInput доступен только на Windows")
+
+
+def _kb_input(vk: int = 0, scan: int = 0, flags: int = 0) -> "INPUT":
+    inp = INPUT()
+    inp.type = INPUT_KEYBOARD
+    inp.ki = KEYBDINPUT(
+        wVk=vk,
+        wScan=scan,
+        dwFlags=flags,
+        time=0,
+        dwExtraInfo=INJECTED_MARKER,
+    )
+    return inp
+
+
+def _send(inputs: list) -> int:
+    _require_win32()
+    n = len(inputs)
+    if n == 0:
+        return 0
+    arr = (INPUT * n)(*inputs)
+    sent = _SendInput(n, arr, ctypes.sizeof(INPUT))
+    if sent != n:
+        err = ctypes.get_last_error()
+        logger.warning("SendInput: отправлено %s/%s, GetLastError=%s", sent, n, err)
+    return int(sent)
+
+
+def send_backspaces(count: int) -> int:
+    """Отправить `count` нажатий Backspace. Возвращает число отправленных INPUT."""
+    if count <= 0:
+        return 0
+    events: list = []
+    for _ in range(count):
+        events.append(_kb_input(vk=VK_BACK, flags=0))
+        events.append(_kb_input(vk=VK_BACK, flags=KEYEVENTF_KEYUP))
+    return _send(events)
+
+
+def send_unicode(text: str) -> int:
+    """Напечатать Unicode-строку через KEYEVENTF_UNICODE (UTF-16 code units)."""
+    if not text:
+        return 0
+    events: list = []
+    # UTF-16 LE code units (surrogate pairs for non-BMP)
+    for unit in text.encode("utf-16le"):
+        pass  # need pairs
+    import array
+
+    for code in array.array("H", text.encode("utf-16le")):
+        events.append(_kb_input(vk=0, scan=code, flags=KEYEVENTF_UNICODE))
+        events.append(
+            _kb_input(vk=0, scan=code, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)
+        )
+    return _send(events)
+
+
+def send_vk(vk: int, *, up: bool = False, extended: bool = False) -> int:
+    """Одно нажатие/отпускание VK."""
+    flags = KEYEVENTF_KEYUP if up else 0
+    if extended:
+        flags |= KEYEVENTF_EXTENDEDKEY
+    return _send([_kb_input(vk=vk, flags=flags)])
+
+
+@dataclasses.dataclass
+class ReplacementSession:
+    """Сессия замены слова с возможностью отмены.
+
+    Пока идёт замена (backspaces + type), любые «живые» (не injected) события
+    клавиатуры выставляют cancelled=True. Вызывающий код проверяет флаг
+    перед/после печати.
+    """
+
+    expected_len: int
+    replacement: str
+    cancelled: bool = False
+    _lock: threading.Lock = dataclasses.field(default_factory=threading.Lock, repr=False)
+
+    def cancel(self) -> None:
+        with self._lock:
+            self.cancelled = True
+
+    def is_cancelled(self) -> bool:
+        with self._lock:
+            return self.cancelled
+
+
+# глобальная активная сессия — хук может вызвать cancel_active_replacement()
+_active: ReplacementSession | None = None
+_active_lock = threading.Lock()
+
+
+def get_active_replacement() -> ReplacementSession | None:
+    with _active_lock:
+        return _active
+
+
+def cancel_active_replacement() -> None:
+    """Вызвать из хука при реальном вводе пользователя во время замены."""
+    with _active_lock:
+        if _active is not None:
+            _active.cancel()
+
+
+def replace_word(char_count: int, new_text: str, *, delay_ms: float = 0) -> bool:
+    """Стереть `char_count` символов и напечатать `new_text`.
+
+    Возвращает True, если замена дошла до конца без отмены.
+    delay_ms — пауза между backspace-блоком и печатью (обычно 0).
+    """
+    global _active
+    session = ReplacementSession(expected_len=char_count, replacement=new_text)
+    with _active_lock:
+        _active = session
+    try:
+        if char_count > 0:
+            send_backspaces(char_count)
+        if session.is_cancelled():
+            logger.info("замена отменена после backspace")
+            return False
+        if delay_ms > 0:
+            time.sleep(delay_ms / 1000.0)
+        if session.is_cancelled():
+            return False
+        send_unicode(new_text)
+        return not session.is_cancelled()
+    finally:
+        with _active_lock:
+            if _active is session:
+                _active = None
+
+
+def apply_case_pattern(source: str, target: str) -> str:
+    """Перенести регистр с source на target (посимвольно, насколько возможно).
+
+    Если source целиком UPPER / lower / Title — применяем тот же режим.
+    Иначе — посимвольное сопоставление.
+    """
+    if not source or not target:
+        return target
+    if source.isupper():
+        return target.upper()
+    if source.islower():
+        return target.lower()
+    # title-like: первая буква upper
+    if source[0].isupper() and source[1:].islower():
+        return target[:1].upper() + target[1:].lower()
+    # посимвольно
+    out: list[str] = []
+    for i, ch in enumerate(target):
+        if i < len(source):
+            out.append(ch.upper() if source[i].isupper() else ch.lower())
+        else:
+            out.append(ch)
+    return "".join(out)

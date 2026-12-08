@@ -333,6 +333,15 @@ class KeyboardHook:
             time_ms=int(kb.time),
         )
 
+        # если идёт автозамена — любое живое нажатие отменяет её
+        if kind == "down" and not injected:
+            try:
+                from pswitcher.win.send_input import cancel_active_replacement
+
+                cancel_active_replacement()
+            except Exception:
+                pass
+
         word_vks: list[int] | None = None
         if kind == "down":
             with self._lock:

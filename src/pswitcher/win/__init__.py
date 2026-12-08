@@ -9,10 +9,28 @@ from pswitcher.win.keyboard_hook import (
     WordBuffer,
     get_foreground_layout_lang,
 )
+from pswitcher.win.send_input import (
+    INJECTED_MARKER,
+    ReplacementSession,
+    apply_case_pattern,
+    cancel_active_replacement,
+    get_active_replacement,
+    replace_word,
+    send_backspaces,
+    send_unicode,
+)
 
 __all__ = [
     "KeyEvent",
     "KeyboardHook",
     "WordBuffer",
     "get_foreground_layout_lang",
+    "INJECTED_MARKER",
+    "ReplacementSession",
+    "apply_case_pattern",
+    "cancel_active_replacement",
+    "get_active_replacement",
+    "replace_word",
+    "send_backspaces",
+    "send_unicode",
 ]
