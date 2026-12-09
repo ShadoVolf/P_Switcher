@@ -264,6 +264,103 @@ class TestExclusions:
         assert runtime.settings.excluded_words == ["ghbdtn"]
 
 
+class TestAICorrect:
+    def _runtime_with_ai(self, corrector, copied):
+        import os
+        import sys
+
+        sys.path.insert(0, os.path.dirname(__file__))
+        from test_runtime import FakePorts
+
+        ports = FakePorts()
+        ports.copied = copied
+        settings = Settings()
+        settings.autoreplace_enabled = False
+        from pswitcher.runtime import Runtime
+
+        return Runtime(
+            settings, ports=ports.to_ports(), ai_corrector=corrector
+        ), ports
+
+    def _fake_corrector(self, corrected: str):
+        from pswitcher.core.ai import AICorrection
+
+        class _C:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def check(self, text: str, lang: str = "auto") -> AICorrection:
+                self.calls.append(text)
+                return AICorrection(
+                    text=text, corrected=corrected.format(text=text), model="m"
+                )
+
+        return _C()
+
+    def test_hotkey_fires_ai_correct(self) -> None:
+        fake = self._fake_corrector("исправлено: {text}")
+        runtime, ports = self._runtime_with_ai(fake, copied=["превет мир"])
+        runtime.handle_event("down", KEY_NAMES["lctrl"])
+        runtime.handle_event("down", KEY_NAMES["shift"])
+        runtime.handle_event("down", KEY_NAMES["f"])
+        assert fake.calls == ["превет мир"]
+        assert ports.pasted == ["исправлено: превет мир"]
+
+    def test_no_selection_falls_back_to_last_word(self) -> None:
+        fake = self._fake_corrector("исправлено: {text}")
+        runtime, ports = self._runtime_with_ai(fake, copied=[None])
+        runtime.handle_event("down", ord("G"))
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        runtime.handle_event("down", KEY_NAMES["lctrl"])
+        runtime.handle_event("down", KEY_NAMES["shift"])
+        runtime.handle_event("down", KEY_NAMES["f"])
+        assert fake.calls == ["ghbdtn"]
+        assert ports.pasted == ["исправлено: ghbdtn"]
+
+    def test_no_text_noop(self) -> None:
+        fake = self._fake_corrector("x")
+        runtime, ports = self._runtime_with_ai(fake, copied=[None])
+        runtime.handle_event("down", KEY_NAMES["lctrl"])
+        runtime.handle_event("down", KEY_NAMES["shift"])
+        runtime.handle_event("down", KEY_NAMES["f"])
+        assert fake.calls == []
+        assert ports.pasted == []
+
+    def test_no_changes_no_paste(self) -> None:
+        fake = self._fake_corrector("{text}")  # без изменений
+        runtime, ports = self._runtime_with_ai(fake, copied=["чистый текст"])
+        runtime.handle_event("down", KEY_NAMES["lctrl"])
+        runtime.handle_event("down", KEY_NAMES["shift"])
+        runtime.handle_event("down", KEY_NAMES["f"])
+        assert ports.pasted == []
+
+    def test_profile_switch(self, tmp_path) -> None:
+        from pswitcher.core.settings import AIProfileSettings
+
+        settings = Settings()
+        settings.ai.profiles = [
+            AIProfileSettings(name="Ollama"),
+            AIProfileSettings(name="Groq", provider="groq"),
+        ]
+        path = tmp_path / "settings.json"
+        runtime, _ = make_runtime(settings=settings)
+        runtime.settings_path = path
+        runtime.set_active_ai_profile("Groq")
+        assert runtime.settings.ai.active_profile == "Groq"
+        assert runtime.ai_corrector.profile.name == "Groq"
+        assert runtime.ai_corrector.profile.base_url.endswith("/openai/v1")
+        # сохранение на диск
+        import json
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["ai"]["active_profile"] == "Groq"
+
+    def test_unknown_profile_ignored(self) -> None:
+        runtime, _ = make_runtime()
+        runtime.set_active_ai_profile("НетТакого")
+        assert runtime.settings.ai.active_profile == "Ollama"
+
+
 class TestStartStop:
     def test_start_fails_on_non_windows(self) -> None:
         import sys

@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
+from pswitcher.core.ai import AICorrectionError, AICorrector, AIProfile, KeyProtector
 from pswitcher.core.autoreplace import AutoReplace, apply_case_from_source
 from pswitcher.core.detector import Detector, DetectorConfig, load_bundled_frequencies
 from pswitcher.core.exclusions import Exclusions, normalize_word
@@ -68,6 +69,13 @@ def get_foreground_layout_process() -> Callable[[], str | None]:
     return _process
 
 
+def default_key_protector() -> KeyProtector:
+    """Протектор ключей: DPAPI на Windows (на других ОС вызовы поднимут ошибку)."""
+    from pswitcher.win.dpapi import DPAPIKeyProtector
+
+    return DPAPIKeyProtector()
+
+
 def default_ports() -> RuntimePorts:
     """Порты для Windows; на других платформах вызовы поднимут RuntimeError."""
     from pswitcher.win import manual_ops
@@ -116,6 +124,8 @@ class Runtime:
         ports: RuntimePorts | None = None,
         settings_path: Path | None = None,
         spellchecker: SpellChecker | None = None,
+        ai_corrector: AICorrector | None = None,
+        key_protector: KeyProtector | None = None,
     ) -> None:
         self.settings = settings if settings is not None else Settings()
         self.settings_path = settings_path
@@ -126,6 +136,10 @@ class Runtime:
         self._autoreplace: AutoReplace | None = None
         self._exclusions: Exclusions | None = None
         self._spellchecker = spellchecker
+        #: корректор из настроек (False — переопределён снаружи, не пересобираем)
+        self._ai_corrector_external = ai_corrector is not None
+        self._key_protector = key_protector
+        self._ai_corrector = ai_corrector
         self._rebuild_core()
         #: последнее слово (VK) и признак «завершено пробелом»
         self._last_word_vks: list[int] | None = None
@@ -133,6 +147,16 @@ class Runtime:
         self._hook: KeyboardHook | None = None
 
     # --- сборка ---
+
+    @property
+    def ai_corrector(self) -> AICorrector | None:
+        """Активный AI-корректор (None — AI не настроен)."""
+        return self._ai_corrector
+
+    @property
+    def spellchecker(self) -> SpellChecker | None:
+        """Активный сервис онлайн-проверки (None — не настроен)."""
+        return self._spellchecker
 
     def _rebuild_core(self) -> None:
         freq: dict[Language, dict[str, int]] = {
@@ -148,6 +172,34 @@ class Runtime:
         )
         self._exclusions = Exclusions.from_settings(
             self.settings.excluded_apps, self.settings.excluded_words
+        )
+        if not self._ai_corrector_external:
+            self._ai_corrector = self._make_ai_corrector()
+
+    def _make_ai_corrector(self) -> AICorrector | None:
+        """Корректор активного AI-профиля из настроек (или None)."""
+        profile_settings = self.settings.ai.active()
+        if profile_settings is None:
+            return None
+        profile = AIProfile.from_settings(
+            profile_settings.name,
+            provider=profile_settings.provider,
+            base_url=profile_settings.base_url or None,
+            model=profile_settings.model or None,
+            api_key_encrypted=profile_settings.api_key_encrypted,
+            fallback_models=tuple(profile_settings.fallback_models),
+            timeout_s=profile_settings.timeout_s,
+            proxy=profile_settings.proxy,
+        )
+        protector = (
+            self._key_protector
+            if self._key_protector is not None
+            else default_key_protector()
+        )
+        return AICorrector(
+            profile,
+            key_protector=protector,
+            max_edits_warning=self.settings.ai.max_edits_warning,
         )
 
     def apply_settings(self, settings: Settings) -> None:
@@ -250,6 +302,20 @@ class Runtime:
         if result.action == "convert" and result.target_lang is not None:
             self._ports.switch_layout(result.target_lang)
 
+    def set_active_ai_profile(self, name: str) -> None:
+        """Быстрое переключение AI-профиля (из трея/хоткеем).
+
+        Профиль применяется сразу и сохраняется в настройках.
+        """
+        if not any(p.name == name for p in self.settings.ai.profiles):
+            logger.warning("AI-профиль не найден: %s", name)
+            return
+        self.settings.ai.active_profile = name
+        if not self._ai_corrector_external:
+            self._ai_corrector = self._make_ai_corrector()
+        self._save_settings()
+        logger.info("активен AI-профиль: %s", name)
+
     def _fire_action(self, action: str) -> None:
         if action == "toggle_autoreplace":
             self.toggle_autoreplace()
@@ -261,6 +327,8 @@ class Runtime:
             self.switch_layout()
         elif action == "check_spelling":
             self.check_spelling_online()
+        elif action == "ai_correct":
+            self.ai_correct()
         else:
             logger.warning("неизвестное действие хоткея: %s", action)
 
@@ -357,6 +425,49 @@ class Runtime:
         if configured in ("ru", "en"):
             return configured  # type: ignore[return-value]
         return detect_language(text)
+
+    def ai_correct(self) -> None:
+        """Ctrl+Shift+F: AI-коррекция выделенного (или последнего слова).
+
+        Жёсткий промпт допускает только орфографию/пунктуацию/явную
+        грамматику; дифф правок готов для окна подтверждения; при
+        слишком многих правках — предупреждение.
+        """
+        if self._ai_corrector is None:
+            logger.debug("ai_correct: AI не настроен")
+            return
+        try:
+            text = self._ports.copy_selection()
+        except RuntimeError:
+            text = None
+        if not text:
+            # выделения нет — проверяем последнее слово
+            text = self._last_word()
+        if not text:
+            logger.debug("ai_correct: текста нет")
+            return
+        try:
+            correction = self._ai_corrector.check(text)
+        except AICorrectionError as exc:
+            logger.warning("AI-коррекция не удалась: %s", exc)
+            return
+        if correction.too_many_edits:
+            logger.warning(
+                "AI: слишком много правок (%d) — проверьте текст в окне подтверждения",
+                len(correction.edits()),
+            )
+        if correction.corrected != text:
+            self._ports.paste_text(correction.corrected)
+
+    def _last_word(self) -> str | None:
+        """Последнее набранное слово как текст (для fallback AI-проверки)."""
+        if not self._last_word_vks:
+            return None
+        lang = self._current_layout()
+        if lang is None:
+            return None
+        word = vks_to_word(self._last_word_vks, lang)
+        return word or None
 
     # --- запуск хука ---
 

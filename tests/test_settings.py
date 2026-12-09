@@ -23,6 +23,7 @@ class TestDefaults:
             "switch_layout": Hotkey.parse("RControl"),
             "toggle_autoreplace": Hotkey.parse("Ctrl+Alt+Insert"),
             "check_spelling": Hotkey.parse("Ctrl+Alt+L"),
+            "ai_correct": Hotkey.parse("Ctrl+Shift+F"),
         }
         assert hotkey_conflicts(s) == {}
 

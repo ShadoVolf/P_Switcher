@@ -28,6 +28,7 @@ class HotkeySettings:
     switch_layout: str | None = "RControl"
     toggle_autoreplace: str | None = "Ctrl+Alt+Insert"
     check_spelling: str | None = "Ctrl+Alt+L"
+    ai_correct: str | None = "Ctrl+Shift+F"
 
     def specs(self) -> dict[str, str | None]:
         return {
@@ -36,6 +37,7 @@ class HotkeySettings:
             "switch_layout": self.switch_layout,
             "toggle_autoreplace": self.toggle_autoreplace,
             "check_spelling": self.check_spelling,
+            "ai_correct": self.ai_correct,
         }
 
     def parse(self) -> dict[str, Hotkey]:
@@ -78,6 +80,46 @@ class SpellcheckSettings:
 
 
 @dataclasses.dataclass
+class AIProfileSettings:
+    """Подключение к OpenAI-совместимому серверу (Ollama/OpenRouter/Groq/свой)."""
+
+    #: имя профиля (для быстрого переключения из трея/хоткеем)
+    name: str = "Ollama"
+    #: ollama | openrouter | groq | custom
+    provider: str = "ollama"
+    #: базовый URL (пусто — из пресета провайдера)
+    base_url: str = ""
+    #: модель по умолчанию (пусто — из пресета)
+    model: str = ""
+    #: ключ API: base64(DPAPI-blob); открытый текст не хранится
+    api_key_encrypted: str | None = None
+    #: запасные модели (параллельно, первый нормальный ответ)
+    fallback_models: list[str] = dataclasses.field(default_factory=list)
+    timeout_s: float = 30.0
+    #: прокси HTTP/SOCKS5
+    proxy: str | None = None
+
+
+@dataclasses.dataclass
+class AISettings:
+    """Настройки AI-коррекции."""
+
+    profiles: list[AIProfileSettings] = dataclasses.field(
+        default_factory=lambda: [AIProfileSettings()]
+    )
+    #: активный профиль (быстрое переключение)
+    active_profile: str = "Ollama"
+    #: предупреждение при числе правок >= порога
+    max_edits_warning: int = 10
+
+    def active(self) -> AIProfileSettings | None:
+        for profile in self.profiles:
+            if profile.name == self.active_profile:
+                return profile
+        return self.profiles[0] if self.profiles else None
+
+
+@dataclasses.dataclass
 class Settings:
     """Настройки P_Switcher (разделы добавляются по этапам плана)."""
 
@@ -91,6 +133,7 @@ class Settings:
     #: слова-исключения: детектор их не переключает
     excluded_words: list[str] = dataclasses.field(default_factory=list)
     spellcheck: SpellcheckSettings = dataclasses.field(default_factory=SpellcheckSettings)
+    ai: AISettings = dataclasses.field(default_factory=AISettings)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -100,6 +143,7 @@ class Settings:
             "excluded_apps": list(self.excluded_apps),
             "excluded_words": list(self.excluded_words),
             "spellcheck": dataclasses.asdict(self.spellcheck),
+            "ai": dataclasses.asdict(self.ai),
         }
 
     @classmethod
@@ -124,6 +168,36 @@ class Settings:
                     if hasattr(sc, k) and isinstance(v, type(getattr(sc, k))):
                         setattr(sc, k, v)
                 settings.spellcheck = sc
+            elif field.name == "ai" and isinstance(value, dict):
+                ai = AISettings()
+                active = value.get("active_profile")
+                if isinstance(active, str):
+                    ai.active_profile = active
+                warn = value.get("max_edits_warning")
+                if isinstance(warn, int) and not isinstance(warn, bool):
+                    ai.max_edits_warning = warn
+                profiles = value.get("profiles")
+                if isinstance(profiles, list):
+                    parsed: list[AIProfileSettings] = []
+                    for item in profiles:
+                        if not isinstance(item, dict):
+                            continue
+                        p = AIProfileSettings()
+                        for k, v in item.items():
+                            if k == "fallback_models" and isinstance(v, list):
+                                p.fallback_models = [str(m) for m in v]
+                            elif (
+                                k == "timeout_s"
+                                and isinstance(v, (int, float))
+                                and not isinstance(v, bool)
+                            ):
+                                p.timeout_s = float(v)
+                            elif isinstance(v, str) and hasattr(p, k):
+                                setattr(p, k, v)
+                        parsed.append(p)
+                    if parsed:
+                        ai.profiles = parsed
+                settings.ai = ai
             elif field.name in ("excluded_apps", "excluded_words") and isinstance(value, list):
                 setattr(settings, field.name, [str(v) for v in value])
             elif isinstance(value, type(getattr(settings, field.name))):
