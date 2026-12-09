@@ -145,6 +145,8 @@ class Settings:
     dict_dir: str = ""
     #: шаблоны текста ({date}/{time}/{datetime}), хоткей у каждого
     templates: list[TemplateEntry] = dataclasses.field(default_factory=list)
+    #: автозапуск с Windows (ключ Run в HKCU)
+    autostart: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -157,6 +159,7 @@ class Settings:
             "ai": dataclasses.asdict(self.ai),
             "dict_dir": self.dict_dir,
             "templates": [dataclasses.asdict(t) for t in self.templates],
+            "autostart": self.autostart,
         }
 
     @classmethod

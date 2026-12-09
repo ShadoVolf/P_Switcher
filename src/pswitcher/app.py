@@ -7,6 +7,7 @@ GUI (PySide6): трей + окна; при недоступности GUI про
 
 from __future__ import annotations
 
+import atexit
 import logging
 import sys
 import time
@@ -57,6 +58,9 @@ def main() -> int:
     except RuntimeError as exc:
         logger.error("не удалось запустить хук: %s", exc)
         return 1
+
+    # страховка: хук снимается даже при аварийном завершении GUI-цикла
+    atexit.register(runtime.stop)
 
     try:
         return _run_gui(runtime)

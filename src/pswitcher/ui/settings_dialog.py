@@ -186,6 +186,9 @@ class SettingsDialog(QDialog):
         self._enabled_check = QCheckBox("Автопереключение раскладки (по пробелу)")
         self._enabled_check.setChecked(self._settings.autoreplace_enabled)
         layout.addWidget(self._enabled_check)
+        self._autostart_check = QCheckBox("Запускать при входе в Windows")
+        self._autostart_check.setChecked(self._settings.autostart)
+        layout.addWidget(self._autostart_check)
         form = QFormLayout()
         self._min_len_spin = QSpinBox()
         self._min_len_spin.setRange(1, 12)
@@ -646,6 +649,7 @@ class SettingsDialog(QDialog):
         new.excluded_apps = self._apps_editor.items()
         new.excluded_words = self._words_editor.items()
         new.dict_dir = self._dict_dir_edit.text().strip()
+        new.autostart = self._autostart_check.isChecked()
         return new
 
     def _on_save(self) -> None:
@@ -653,7 +657,24 @@ class SettingsDialog(QDialog):
         if new is None:
             return
         self._runtime.apply_settings(new)
+        self._sync_autostart(new.autostart)
         self.accept()
+
+    def _sync_autostart(self, enabled: bool) -> None:
+        """Синхронизировать ключ автозапуска (Windows; сбой не блокирует сохранение)."""
+        try:
+            from pswitcher.win import autostart
+        except ImportError:
+            return
+        try:
+            if not autostart.sync(enabled):
+                QMessageBox.warning(
+                    self,
+                    "Автозапуск",
+                    "Не удалось обновить запись автозапуска (см. лог).",
+                )
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Автозапуск", str(exc))
 
 
 def _clone_profile(profile: AIProfileSettings) -> AIProfileSettings:

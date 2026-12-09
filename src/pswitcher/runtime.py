@@ -414,7 +414,7 @@ class Runtime:
         # стереть слово и завершивший его пробел, напечатать замену и пробел
         ok = self._ports.replace_word(len(result.typed) + 1, result.replacement + " ")
         if not ok:
-            logger.debug("автозамена отменена пользователем (%r)", result.typed)
+            logger.debug("автозамена отменена пользователем (%d символов)", len(result.typed))
             return
         if result.action == "convert" and result.target_lang is not None:
             self._ports.switch_layout(result.target_lang)
@@ -481,7 +481,7 @@ class Runtime:
             return
         converted = apply_case_from_source(word, layout_convert_auto(word))
         if converted == word:
-            logger.debug("convert_last_word: слово не меняется (%r)", word)
+            logger.debug("convert_last_word: слово не меняется (%d букв)", len(word))
             return
         if self._last_word_spaced:
             # стереть слово и пробел, напечатать замену и пробел
