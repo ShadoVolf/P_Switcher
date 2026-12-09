@@ -272,8 +272,16 @@ class KeyboardHook:
     def stop(self) -> None:
         self._stop.set()
         if sys.platform == "win32" and self._hook_id:
-            # разбудить GetMessage
-            ctypes.windll.user32.PostThreadMessageW(
+            # разбудить GetMessage-цикл: PostThreadMessage в поток хука
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.PostThreadMessageW.argtypes = (
+                wintypes.DWORD,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+            )
+            user32.PostThreadMessageW.restype = wintypes.BOOL
+            user32.PostThreadMessageW(
                 self._thread.ident if self._thread else 0,
                 WM_QUIT,
                 0,
@@ -286,8 +294,51 @@ class KeyboardHook:
         self._proc = None
 
     def _run(self) -> None:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        # локальные WinDLL с use_last_error: GetLastError не затирается
+        # промежуточными вызовами ctypes (иначе код ошибки бессмыслен)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        # Полные сигнатуры обязательны на x64: без restype HMODULE
+        # усекается до 32 бит, SetWindowsHookExW получает мусорный hMod
+        # и отвечает ERROR_MOD_NOT_FOUND (126).
+        kernel32.GetModuleHandleW.argtypes = (wintypes.LPCWSTR,)
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        user32.SetWindowsHookExW.argtypes = (
+            ctypes.c_int,  # idHook
+            LowLevelKeyboardProc,  # lpfn
+            wintypes.HINSTANCE,  # hmod
+            wintypes.DWORD,  # dwThreadId
+        )
+        user32.SetWindowsHookExW.restype = wintypes.HHOOK
+        user32.UnhookWindowsHookEx.argtypes = (wintypes.HHOOK,)
+        user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+        user32.CallNextHookEx.argtypes = (
+            wintypes.HHOOK,
+            ctypes.c_int,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        )
+        user32.CallNextHookEx.restype = ctypes.c_long
+        user32.PeekMessageW.argtypes = (
+            ctypes.POINTER(wintypes.MSG),
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.UINT,
+            wintypes.UINT,
+        )
+        user32.PeekMessageW.restype = wintypes.BOOL
+        user32.TranslateMessage.argtypes = (ctypes.POINTER(wintypes.MSG),)
+        user32.TranslateMessage.restype = wintypes.BOOL
+        user32.DispatchMessageW.argtypes = (ctypes.POINTER(wintypes.MSG),)
+        user32.DispatchMessageW.restype = ctypes.c_ssize_t  # LRESULT (64 бит)
+        user32.PostThreadMessageW.argtypes = (
+            wintypes.DWORD,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        )
+        user32.PostThreadMessageW.restype = wintypes.BOOL
 
         def _proc(n_code: int, w_param: int, l_param: int) -> int:
             if n_code == HC_ACTION:
@@ -295,7 +346,9 @@ class KeyboardHook:
                     self._handle(w_param, l_param)
                 except Exception:
                     logger.exception("ошибка в обработчике хука")
-            return int(user32.CallNextHookEx(self._hook_id, n_code, w_param, l_param))
+            return int(
+                user32.CallNextHookEx(self._hook_id, n_code, w_param, l_param)
+            )
 
         # ctypes-прототип вызывается явно (а не как декоратор):
         # mypy считает Any-декоратор untyped; явный вызов — то же самое
@@ -307,8 +360,12 @@ class KeyboardHook:
             0,
         )
         if not self._hook_id:
-            err = kernel32.GetLastError()
-            logger.error("SetWindowsHookExW failed: %s", err)
+            err = ctypes.get_last_error()
+            logger.error(
+                "SetWindowsHookExW failed: %s (%s)",
+                err,
+                ctypes.FormatError(err).strip() if err else "нет данных",
+            )
             self._ready.set()
             return
         self._ready.set()
