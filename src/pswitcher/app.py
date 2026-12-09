@@ -71,18 +71,34 @@ def _run_gui(runtime: Runtime) -> int:
     """Трей + окна PySide6; блокируется до выхода из меню трея."""
     from PySide6.QtWidgets import QApplication
 
+    from pswitcher.ui.settings_dialog import SettingsDialog
     from pswitcher.ui.tray import TrayIcon
 
     app = QApplication(sys.argv)
     app.setApplicationName("P_Switcher")
     app.setQuitOnLastWindowClosed(False)
 
+    tray: TrayIcon
+    settings_dialog: SettingsDialog | None = None
+
     def quit_app() -> None:
         """Выход: остановить трей и хук, закрыть цикл событий."""
         tray.stop()
         app.quit()
 
-    tray = TrayIcon(runtime, on_quit=quit_app)
+    def open_settings() -> None:
+        """Открыть окно настроек (одно одновременно)."""
+        nonlocal settings_dialog
+        if settings_dialog is not None and settings_dialog.isVisible():
+            settings_dialog.raise_()
+            settings_dialog.activateWindow()
+            return
+        settings_dialog = SettingsDialog(runtime)
+        settings_dialog.exec()
+        settings_dialog = None
+        tray.update_state()
+
+    tray = TrayIcon(runtime, open_settings=open_settings, on_quit=quit_app)
     runtime.set_state_listener(tray.update_state)
     tray.start()
 

@@ -134,6 +134,8 @@ class Settings:
     excluded_words: list[str] = dataclasses.field(default_factory=list)
     spellcheck: SpellcheckSettings = dataclasses.field(default_factory=SpellcheckSettings)
     ai: AISettings = dataclasses.field(default_factory=AISettings)
+    #: каталог с пользовательскими частотными словарями (en.txt / ru.txt)
+    dict_dir: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -144,6 +146,7 @@ class Settings:
             "excluded_words": list(self.excluded_words),
             "spellcheck": dataclasses.asdict(self.spellcheck),
             "ai": dataclasses.asdict(self.ai),
+            "dict_dir": self.dict_dir,
         }
 
     @classmethod

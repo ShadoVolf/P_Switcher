@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 from importlib import resources
+from pathlib import Path
 from typing import Literal
 
 from pswitcher.core.layout import Language, convert
@@ -41,6 +42,29 @@ def load_bundled_frequencies(language: Language) -> dict[str, int]:
         .read_text(encoding="utf-8")
     )
     return parse_frequency_text(text)
+
+
+def merge_user_frequencies(
+    frequencies: dict[Language, dict[str, int]], dict_dir: str | Path
+) -> None:
+    """Дополнить частотные словари пользовательскими из каталога.
+
+    В каталоге ищутся en.txt и ru.txt (формат «<слово> <частота>»);
+    частоты слова складываются со встроенными. Каталог пустой/отсутствует
+    или файл не читается — пропускается без ошибки.
+    """
+    if not dict_dir:
+        return
+    base = Path(dict_dir)
+    if not base.is_dir():
+        return
+    for lang, name in _DATA_FILES.items():
+        try:
+            text = (base / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for word, count in parse_frequency_text(text).items():
+            frequencies[lang][word] = frequencies[lang].get(word, 0) + count
 
 
 @dataclasses.dataclass(frozen=True)

@@ -17,7 +17,12 @@ from typing import Literal
 
 from pswitcher.core.ai import AICorrectionError, AICorrector, AIProfile, KeyProtector
 from pswitcher.core.autoreplace import AutoReplace, apply_case_from_source
-from pswitcher.core.detector import Detector, DetectorConfig, load_bundled_frequencies
+from pswitcher.core.detector import (
+    Detector,
+    DetectorConfig,
+    load_bundled_frequencies,
+    merge_user_frequencies,
+)
 from pswitcher.core.exclusions import Exclusions, normalize_word
 from pswitcher.core.hotkeys import (
     KEY_NAMES,
@@ -158,10 +163,18 @@ class Runtime:
         """Активный сервис онлайн-проверки (None — не настроен)."""
         return self._spellchecker
 
+    @property
+    def key_protector(self) -> KeyProtector:
+        """Протектор ключей API (шифрование ключа в окне настроек)."""
+        if self._key_protector is not None:
+            return self._key_protector
+        return default_key_protector()
+
     def _rebuild_core(self) -> None:
         freq: dict[Language, dict[str, int]] = {
             lang: load_bundled_frequencies(lang) for lang in ("en", "ru")
         }
+        merge_user_frequencies(freq, self.settings.dict_dir)
         config = DetectorConfig(
             min_word_len=self.settings.min_word_len,
             excluded_words=frozenset(self.settings.excluded_words),

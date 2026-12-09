@@ -1,0 +1,559 @@
+"""Окно настроек: хоткеи, автозамена, онлайн-проверка, AI, исключения, словари.
+
+Окно читает копию runtime.settings и при «Сохранить» собирает новый объект
+Settings, валидирует его (хоткеи, конфликты) и передаёт в
+runtime.apply_settings() — настройки применяются без перезапуска.
+
+Ключи API вводятся в открытом виде, но хранятся только зашифрованными
+(DPAPI); существующий ключ в поле не показывается и при сохранении
+переносится как есть, если поле не заполнено заново.
+
+Проверка подключения идёт в фоновом потоке (test_connection из core/ai),
+результат — через Qt-сигнал.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pswitcher.core.ai import AICorrector, encrypt_api_key
+from pswitcher.core.hotkeys import Hotkey, HotkeyError, find_conflicts
+from pswitcher.core.settings import (
+    AIProfileSettings,
+    AISettings,
+    HotkeySettings,
+    Settings,
+    SpellcheckSettings,
+)
+from pswitcher.runtime import Runtime
+
+#: подписи действий хоткеев (порядок = порядок в интерфейсе)
+ACTION_LABELS: dict[str, str] = {
+    "convert_last_word": "Конвертация последнего слова",
+    "convert_selection": "Конвертация выделенного текста",
+    "switch_layout": "Смена раскладки (EN↔RU)",
+    "toggle_autoreplace": "Вкл/выкл автопереключения",
+    "check_spelling": "Проверка орфографии онлайн",
+    "ai_correct": "AI-коррекция",
+}
+
+#: подписи провайдеров AI
+PROVIDER_LABELS: dict[str, str] = {
+    "ollama": "Ollama (локально)",
+    "openrouter": "OpenRouter",
+    "groq": "Groq",
+    "custom": "Свой сервер",
+}
+
+#: подписи сервисов онлайн-проверки
+SERVICE_LABELS: dict[str, str] = {
+    "yandex": "Яндекс Спеллер",
+    "languagetool": "LanguageTool",
+}
+
+
+class _StringListEditor(QWidget):
+    """Список строк: QListWidget + добавление и удаление."""
+
+    def __init__(self, placeholder: str = "", note: str | None = None) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._list = QListWidget()
+        layout.addWidget(self._list)
+        row = QHBoxLayout()
+        self._edit = QLineEdit()
+        self._edit.setPlaceholderText(placeholder)
+        row.addWidget(self._edit)
+        add = QPushButton("Добавить")
+        add.clicked.connect(self._add)
+        row.addWidget(add)
+        remove = QPushButton("Удалить")
+        remove.clicked.connect(self._remove)
+        row.addWidget(remove)
+        layout.addLayout(row)
+        if note:
+            label = QLabel(note)
+            label.setWordWrap(True)
+            layout.addWidget(label)
+
+    def _add(self) -> None:
+        text = self._edit.text().strip()
+        if text and not self._list.findItems(text, Qt.MatchFlag.MatchExactly):
+            self._list.addItem(text)
+        self._edit.clear()
+
+    def _remove(self) -> None:
+        for item in self._list.selectedItems():
+            self._list.takeItem(self._list.row(item))
+
+    def set_items(self, items: list[str]) -> None:
+        self._list.clear()
+        for item in items:
+            self._list.addItem(item)
+
+    def items(self) -> list[str]:
+        return [self._list.item(i).text() for i in range(self._list.count())]
+
+
+class ConnectionTester(QObject):
+    """Проверка AI-подключения в фоновом потоке (результат сигналом)."""
+
+    finished = Signal(object)
+
+    def __init__(self, corrector: AICorrector) -> None:
+        super().__init__()
+        self._corrector = corrector
+
+    def run(self) -> None:
+        result = self._corrector.test_connection()
+        self.finished.emit(result)
+
+
+class SettingsDialog(QDialog):
+    """Диалог настроек; «Сохранить» применяет настройки без перезапуска."""
+
+    def __init__(self, runtime: Runtime, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._runtime = runtime
+        self._settings = runtime.settings
+        # рабочая копия AI-профилей (правки до сохранения живут здесь)
+        self._profiles: list[AIProfileSettings] = [
+            _clone_profile(p) for p in self._settings.ai.profiles
+        ]
+        self._active_profile = self._settings.ai.active_profile
+        # новый ключ, введённый в поле (None — оставить сохранённый)
+        self._new_api_key: str | None = None
+
+        self.setWindowTitle("Настройки P_Switcher")
+        self.setMinimumWidth(640)
+        layout = QVBoxLayout(self)
+        tabs = QTabWidget()
+        layout.addWidget(tabs)
+
+        tabs.addTab(self._build_autoreplace_tab(), "Автозамена")
+        tabs.addTab(self._build_hotkeys_tab(), "Горячие клавиши")
+        tabs.addTab(self._build_spellcheck_tab(), "Онлайн-проверка")
+        tabs.addTab(self._build_ai_tab(), "AI-подключения")
+        tabs.addTab(self._build_exclusions_tab(), "Исключения")
+        tabs.addTab(self._build_dicts_tab(), "Словари")
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        buttons.accepted.connect(self._on_save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    # --- вкладки ---
+
+    def _build_autoreplace_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        self._enabled_check = QCheckBox("Автопереключение раскладки (по пробелу)")
+        self._enabled_check.setChecked(self._settings.autoreplace_enabled)
+        layout.addWidget(self._enabled_check)
+        form = QFormLayout()
+        self._min_len_spin = QSpinBox()
+        self._min_len_spin.setRange(1, 12)
+        self._min_len_spin.setValue(self._settings.min_word_len)
+        self._min_len_spin.setToolTip("Слова короче не конвертируются")
+        form.addRow("Минимальная длина слова:", self._min_len_spin)
+        layout.addLayout(form)
+        words = _StringListEditor(
+            "слово и Enter", note="Слова-исключения: детектор их никогда не переключает."
+        )
+        words.set_items(self._settings.excluded_words)
+        self._words_editor = words
+        group = QGroupBox("Слова-исключения")
+        group_layout = QVBoxLayout(group)
+        group_layout.addWidget(words)
+        layout.addWidget(group)
+        layout.addStretch(1)
+        return tab
+
+    def _build_hotkeys_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.addWidget(
+            QLabel(
+                "Формат: «Ctrl+Alt+L», «Shift+Pause». Пусто — действие выключено."
+            )
+        )
+        self._hotkey_edits: dict[str, QLineEdit] = {}
+        specs = self._settings.hotkeys.specs()
+        form = QFormLayout()
+        for action, label in ACTION_LABELS.items():
+            edit = QLineEdit()
+            spec = specs.get(action)
+            edit.setText(spec or "")
+            edit.setPlaceholderText("выключено")
+            self._hotkey_edits[action] = edit
+            form.addRow(label + ":", edit)
+        layout.addLayout(form)
+        layout.addStretch(1)
+        return tab
+
+    def _build_spellcheck_tab(self) -> QWidget:
+        tab = QWidget()
+        form = QFormLayout(tab)
+        sc = self._settings.spellcheck
+        self._service_combo = QComboBox()
+        for value, label in SERVICE_LABELS.items():
+            self._service_combo.addItem(label, value)
+        if sc.service in SERVICE_LABELS:
+            self._service_combo.setCurrentIndex(
+                list(SERVICE_LABELS).index(sc.service)
+            )
+        form.addRow("Сервис:", self._service_combo)
+        self._lt_url_edit = QLineEdit(sc.languagetool_url)
+        form.addRow("LanguageTool URL:", self._lt_url_edit)
+        self._lt_style_check = QCheckBox("Отключать стилистические правила LanguageTool")
+        self._lt_style_check.setChecked(sc.languagetool_disable_style)
+        form.addRow("", self._lt_style_check)
+        self._lang_combo = QComboBox()
+        for value, label in (
+            ("auto", "определять по буквам"),
+            ("ru", "русский"),
+            ("en", "английский"),
+        ):
+            self._lang_combo.addItem(label, value)
+        if sc.language in ("auto", "ru", "en"):
+            self._lang_combo.setCurrentIndex(("auto", "ru", "en").index(sc.language))
+        form.addRow("Язык проверки:", self._lang_combo)
+        return tab
+
+    def _build_ai_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QHBoxLayout(tab)
+
+        left = QVBoxLayout()
+        self._profile_list = QListWidget()
+        self._profile_list.currentRowChanged.connect(self._on_profile_selected)
+        left.addWidget(self._profile_list)
+        buttons_row = QHBoxLayout()
+        add = QPushButton("Добавить")
+        add.clicked.connect(self._add_profile)
+        buttons_row.addWidget(add)
+        remove = QPushButton("Удалить")
+        remove.clicked.connect(self._remove_profile)
+        buttons_row.addWidget(remove)
+        activate = QPushButton("Сделать активным")
+        activate.clicked.connect(self._activate_profile)
+        buttons_row.addWidget(activate)
+        left.addLayout(buttons_row)
+        layout.addLayout(left)
+
+        form = QFormLayout()
+        self._name_edit = QLineEdit()
+        form.addRow("Имя профиля:", self._name_edit)
+        self._provider_combo = QComboBox()
+        for value, label in PROVIDER_LABELS.items():
+            self._provider_combo.addItem(label, value)
+        form.addRow("Провайдер:", self._provider_combo)
+        self._base_url_edit = QLineEdit()
+        self._base_url_edit.setPlaceholderText("пусто — из пресета провайдера")
+        form.addRow("Base URL:", self._base_url_edit)
+        self._model_edit = QLineEdit()
+        self._model_edit.setPlaceholderText("пусто — модель пресета")
+        form.addRow("Модель:", self._model_edit)
+        self._key_edit = QLineEdit()
+        self._key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._key_edit.textChanged.connect(self._on_key_changed)
+        form.addRow("Ключ API:", self._key_edit)
+        self._key_note = QLabel("хранится только зашифрованной (DPAPI)")
+        form.addRow("", self._key_note)
+        self._fallback_edit = QLineEdit()
+        self._fallback_edit.setPlaceholderText("через запятую")
+        form.addRow("Запасные модели:", self._fallback_edit)
+        self._timeout_spin = QSpinBox()
+        self._timeout_spin.setRange(5, 120)
+        self._timeout_spin.setSuffix(" с")
+        form.addRow("Таймаут:", self._timeout_spin)
+        self._proxy_edit = QLineEdit()
+        self._proxy_edit.setPlaceholderText("http://… или socks5://…, пусто — без прокси")
+        form.addRow("Прокси:", self._proxy_edit)
+        test_btn = QPushButton("Проверить подключение")
+        test_btn.clicked.connect(self._test_connection)
+        form.addRow("", test_btn)
+        self._test_status = QLabel("")
+        self._test_status.setWordWrap(True)
+        form.addRow("", self._test_status)
+        layout.addLayout(form)
+
+        self._reload_profile_list()
+        return tab
+
+    def _build_exclusions_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        apps = _StringListEditor(
+            "имя exe, например wordpad",
+            note=(
+                "Приложения-исключения: в них не работают ни автозамена, ни хоткеи. "
+                "Менеджеры паролей исключены всегда."
+            ),
+        )
+        apps.set_items(self._settings.excluded_apps)
+        layout.addWidget(apps)
+        self._apps_editor = apps
+        return tab
+
+    def _build_dicts_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QFormLayout(tab)
+        self._dict_dir_edit = QLineEdit(self._settings.dict_dir)
+        browse = QPushButton("Обзор…")
+        browse.clicked.connect(self._browse_dict_dir)
+        row = QHBoxLayout()
+        row.addWidget(self._dict_dir_edit)
+        row.addWidget(browse)
+        wrap = QWidget()
+        wrap.setLayout(row)
+        layout.addRow("Каталог словарей:", wrap)
+        note = QLabel(
+            "Файлы en.txt и ru.txt со строками «<слово> <частота>». "
+            "Пользовательские частоты складываются со встроенными."
+        )
+        note.setWordWrap(True)
+        layout.addRow("", note)
+        return tab
+
+    # --- AI-профили ---
+
+    def _reload_profile_list(self) -> None:
+        self._profile_list.blockSignals(True)
+        self._profile_list.clear()
+        for profile in self._profiles:
+            mark = " (активный)" if profile.name == self._active_profile else ""
+            self._profile_list.addItem(profile.name + mark)
+        self._profile_list.blockSignals(False)
+        if self._profiles:
+            self._profile_list.setCurrentRow(0)
+            self._load_profile(self._profiles[0])
+
+    def _on_profile_selected(self, row: int) -> None:
+        if 0 <= row < len(self._profiles):
+            self._load_profile(self._profiles[row])
+
+    def _load_profile(self, profile: AIProfileSettings) -> None:
+        self._name_edit.setText(profile.name)
+        self._provider_combo.setCurrentIndex(
+            list(PROVIDER_LABELS).index(profile.provider)
+            if profile.provider in PROVIDER_LABELS
+            else 0
+        )
+        self._base_url_edit.setText(profile.base_url)
+        self._model_edit.setText(profile.model)
+        self._key_edit.blockSignals(True)
+        self._key_edit.clear()
+        self._key_edit.setPlaceholderText(
+            "•••••• сохранён" if profile.api_key_encrypted else "ключ не задан"
+        )
+        self._key_edit.blockSignals(False)
+        self._new_api_key = None
+        self._fallback_edit.setText(", ".join(profile.fallback_models))
+        self._timeout_spin.setValue(int(profile.timeout_s))
+        self._proxy_edit.setText(profile.proxy or "")
+
+    def _stash_current_profile(self) -> None:
+        """Записать правки полей в текущий выбранный профиль."""
+        row = self._profile_list.currentRow()
+        if not (0 <= row < len(self._profiles)):
+            return
+        profile = self._profiles[row]
+        profile.name = self._name_edit.text().strip() or profile.name
+        profile.provider = self._provider_combo.currentData() or profile.provider
+        profile.base_url = self._base_url_edit.text().strip()
+        profile.model = self._model_edit.text().strip()
+        profile.fallback_models = [
+            m.strip() for m in self._fallback_edit.text().split(",") if m.strip()
+        ]
+        profile.timeout_s = float(self._timeout_spin.value())
+        proxy = self._proxy_edit.text().strip()
+        profile.proxy = proxy or None
+        if self._new_api_key is not None:
+            profile.api_key_encrypted = self._encrypt_key(self._new_api_key)
+            self._new_api_key = None
+
+    def _encrypt_key(self, plain: str) -> str | None:
+        try:
+            return encrypt_api_key(plain, self._runtime.key_protector)
+        except (RuntimeError, OSError) as exc:
+            QMessageBox.warning(
+                self,
+                "Ключ API",
+                f"Не удалось зашифровать ключ: {exc}",
+            )
+            return None
+
+    def _add_profile(self) -> None:
+        base = "Новый профиль"
+        name = base
+        index = 2
+        while any(p.name == name for p in self._profiles):
+            name = f"{base} {index}"
+            index += 1
+        self._stash_current_profile()
+        self._profiles.append(AIProfileSettings(name=name))
+        self._reload_profile_list()
+
+    def _remove_profile(self) -> None:
+        row = self._profile_list.currentRow()
+        if not (0 <= row < len(self._profiles)) or len(self._profiles) == 1:
+            return
+        del self._profiles[row]
+        if self._active_profile not in [p.name for p in self._profiles]:
+            self._active_profile = self._profiles[0].name if self._profiles else ""
+        self._reload_profile_list()
+
+    def _activate_profile(self) -> None:
+        self._stash_current_profile()
+        row = self._profile_list.currentRow()
+        if 0 <= row < len(self._profiles):
+            self._active_profile = self._profiles[row].name
+            self._reload_profile_list()
+
+    def _on_key_changed(self) -> None:
+        text = self._key_edit.text()
+        self._new_api_key = text if text else None
+
+    def _test_connection(self) -> None:
+        """Построить корректор из полей и проверить подключение в потоке."""
+        self._stash_current_profile()
+        row = self._profile_list.currentRow()
+        if not (0 <= row < len(self._profiles)):
+            return
+        profile = self._profiles[row]
+        from pswitcher.core.ai import AIProfile
+
+        ai_profile = AIProfile.from_settings(
+            profile.name,
+            provider=profile.provider,
+            base_url=profile.base_url or None,
+            model=profile.model or None,
+            api_key_encrypted=profile.api_key_encrypted,
+            fallback_models=tuple(profile.fallback_models),
+            timeout_s=profile.timeout_s,
+            proxy=profile.proxy,
+        )
+        corrector = AICorrector(ai_profile, key_protector=self._runtime.key_protector)
+        tester = ConnectionTester(corrector)
+        tester.finished.connect(self._show_test_result)
+        threading.Thread(target=tester.run, daemon=True).start()
+        self._test_status.setText("Проверяю подключение…")
+
+    def _show_test_result(self, result: Any) -> None:
+        ok, detail = bool(getattr(result, "ok", False)), getattr(result, "detail", "")
+        model = getattr(result, "model", "")
+        if ok:
+            self._test_status.setText(f"Подключение ок ({model}): {detail}")
+        else:
+            self._test_status.setText(f"Ошибка ({model}): {detail}")
+
+    # --- словари ---
+
+    def _browse_dict_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Каталог словарей")
+        if path:
+            self._dict_dir_edit.setText(path)
+
+    # --- сохранение ---
+
+    def _collect(self) -> Settings | None:
+        """Собрать Settings из полей; None — ошибка валидации (сообщение показано)."""
+        hotkeys = HotkeySettings()
+        for action, edit in self._hotkey_edits.items():
+            spec = edit.text().strip()
+            setattr(hotkeys, action, spec or None)
+        # явная валидация спеков: пользователь должен увидеть опечатку
+        for action, spec_value in hotkeys.specs().items():
+            if spec_value is None:
+                continue
+            try:
+                Hotkey.parse(spec_value)
+            except HotkeyError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Горячие клавиши",
+                    f"Невалидный хоткей «{spec_value}» для «{ACTION_LABELS.get(action, action)}»:"
+                    f"\n{exc}",
+                )
+                return None
+        conflicts = find_conflicts(hotkeys.parse())
+        if conflicts:
+            detail = "\n".join(f"«{spec}»: {', '.join(acts)}" for spec, acts in conflicts.items())
+            QMessageBox.warning(
+                self,
+                "Горячие клавиши",
+                "Конфликт сочетаний (одинаковые у разных действий):\n" + detail,
+            )
+            return None
+
+        sc = SpellcheckSettings(
+            service=self._service_combo.currentData() or "yandex",
+            languagetool_url=self._lt_url_edit.text().strip(),
+            languagetool_disable_style=self._lt_style_check.isChecked(),
+            language=self._lang_combo.currentData() or "auto",
+        )
+        self._stash_current_profile()
+        ai = AISettings(
+            profiles=[_clone_profile(p) for p in self._profiles],
+            active_profile=self._active_profile,
+            max_edits_warning=self._settings.ai.max_edits_warning,
+        )
+        new = Settings()
+        new.autoreplace_enabled = self._enabled_check.isChecked()
+        new.min_word_len = self._min_len_spin.value()
+        new.hotkeys = hotkeys
+        new.spellcheck = sc
+        new.ai = ai
+        new.excluded_apps = self._apps_editor.items()
+        new.excluded_words = self._words_editor.items()
+        new.dict_dir = self._dict_dir_edit.text().strip()
+        return new
+
+    def _on_save(self) -> None:
+        new = self._collect()
+        if new is None:
+            return
+        self._runtime.apply_settings(new)
+        self.accept()
+
+
+def _clone_profile(profile: AIProfileSettings) -> AIProfileSettings:
+    """Независимая копия профиля (список fallback не шарится)."""
+    return AIProfileSettings(
+        name=profile.name,
+        provider=profile.provider,
+        base_url=profile.base_url,
+        model=profile.model,
+        api_key_encrypted=profile.api_key_encrypted,
+        fallback_models=list(profile.fallback_models),
+        timeout_s=profile.timeout_s,
+        proxy=profile.proxy,
+    )
