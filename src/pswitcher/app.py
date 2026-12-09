@@ -1,8 +1,8 @@
 """Точка входа приложения.
 
 Собирает Runtime (настройки + ядро + хоткеи) и запускает хук клавиатуры.
-UI (трей, окна) подключается на этапе 5 плана; до него процесс живёт
-в консоли и реагирует на горячие клавиши.
+GUI (PySide6): трей + окна; при недоступности GUI процесс живёт в
+консоли и реагирует только на горячие клавиши.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import sys
 import time
 
 from pswitcher import __version__
+from pswitcher.runtime import Runtime
 
 logger = logging.getLogger(__name__)
 
@@ -57,14 +58,47 @@ def main() -> int:
         logger.error("не удалось запустить хук: %s", exc)
         return 1
 
+    try:
+        return _run_gui(runtime)
+    except ImportError as exc:
+        logger.warning("GUI недоступен (%s), консольный режим", exc)
+        return _run_console(runtime)
+    finally:
+        runtime.stop()
+
+
+def _run_gui(runtime: Runtime) -> int:
+    """Трей + окна PySide6; блокируется до выхода из меню трея."""
+    from PySide6.QtWidgets import QApplication
+
+    from pswitcher.ui.tray import TrayIcon
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("P_Switcher")
+    app.setQuitOnLastWindowClosed(False)
+
+    def quit_app() -> None:
+        """Выход: остановить трей и хук, закрыть цикл событий."""
+        tray.stop()
+        app.quit()
+
+    tray = TrayIcon(runtime, on_quit=quit_app)
+    runtime.set_state_listener(tray.update_state)
+    tray.start()
+
+    code = app.exec()
+    runtime.stop()
+    return code
+
+
+def _run_console(runtime: Runtime) -> int:
+    """Режим без GUI: только горячие клавиши, выход по Ctrl+C."""
     logger.info("горячие клавиши активны; Ctrl+C в консоли — выход")
     try:
         while runtime.is_running:
             time.sleep(0.2)
     except KeyboardInterrupt:
         logger.info("остановка по Ctrl+C")
-    finally:
-        runtime.stop()
     return 0
 
 

@@ -209,6 +209,20 @@ class Runtime:
         self._rebuild_core()
         self._save_settings()
 
+    def set_state_listener(self, callback: Callable[[], None] | None) -> None:
+        """Подписать UI на изменение состояния (вкл/выкл автозамены)."""
+        self._ports = dataclasses.replace(
+            self._ports, on_state_changed=callback
+        )
+
+    def current_layout(self) -> Language | None:
+        """Раскладка активного окна (None — не определена)."""
+        return self._current_layout()
+
+    def last_word(self) -> str | None:
+        """Последнее набранное слово (для меню трея и fallback AI)."""
+        return self._last_word()
+
     def _save_settings(self) -> None:
         if self.settings_path is not None:
             self.settings.save(self.settings_path)
