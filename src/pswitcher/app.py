@@ -42,7 +42,7 @@ def main() -> int:
 
     settings_path = default_settings_path()
     settings = Settings.load(settings_path)
-    runtime = Runtime(settings)
+    runtime = Runtime(settings, settings_path=settings_path)
     try:
         runtime.start()
     except RuntimeError as exc:

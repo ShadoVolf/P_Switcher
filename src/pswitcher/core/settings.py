@@ -13,6 +13,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from pswitcher.core.exclusions import DEFAULT_EXCLUDED_APPS
 from pswitcher.core.hotkeys import Hotkey, HotkeyError, find_conflicts, parse_hotkeys
 
 logger = logging.getLogger(__name__)
@@ -67,12 +68,20 @@ class Settings:
     autoreplace_enabled: bool = True
     min_word_len: int = 2
     hotkeys: HotkeySettings = dataclasses.field(default_factory=HotkeySettings)
+    #: приложения-исключения (имена exe, lower, без .exe)
+    excluded_apps: list[str] = dataclasses.field(
+        default_factory=lambda: sorted(DEFAULT_EXCLUDED_APPS)
+    )
+    #: слова-исключения: детектор их не переключает
+    excluded_words: list[str] = dataclasses.field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "autoreplace_enabled": self.autoreplace_enabled,
             "min_word_len": self.min_word_len,
             "hotkeys": dataclasses.asdict(self.hotkeys),
+            "excluded_apps": list(self.excluded_apps),
+            "excluded_words": list(self.excluded_words),
         }
 
     @classmethod
@@ -91,6 +100,8 @@ class Settings:
                     if hasattr(hk, k):
                         setattr(hk, k, v)
                 settings.hotkeys = hk
+            elif field.name in ("excluded_apps", "excluded_words") and isinstance(value, list):
+                setattr(settings, field.name, [str(v) for v in value])
             elif isinstance(value, type(getattr(settings, field.name))):
                 setattr(settings, field.name, value)
         return settings

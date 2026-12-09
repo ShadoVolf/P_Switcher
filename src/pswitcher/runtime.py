@@ -17,6 +17,7 @@ from typing import Literal
 
 from pswitcher.core.autoreplace import AutoReplace, apply_case_from_source
 from pswitcher.core.detector import Detector, DetectorConfig, load_bundled_frequencies
+from pswitcher.core.exclusions import Exclusions, normalize_word
 from pswitcher.core.hotkeys import (
     KEY_NAMES,
     VK_PAUSE,
@@ -47,8 +48,23 @@ class RuntimePorts:
     copy_selection: Callable[[], str | None]
     #: заменить выделение вставкой text (Ctrl+V)
     paste_text: Callable[[str], bool]
+    #: имя exe активного окна (None — не определено)
+    get_foreground_process: Callable[[], str | None] = lambda: None
     #: уведомление UI об изменении состояния (вкл/выкл автозамены)
     on_state_changed: Callable[[], None] | None = None
+
+
+def get_foreground_layout_process() -> Callable[[], str | None]:
+    """Порт имени процесса активного окна, безопасный на любой платформе."""
+    from pswitcher.win.clipboard import get_foreground_process_name
+
+    def _process() -> str | None:
+        try:
+            return get_foreground_process_name()
+        except RuntimeError:
+            return None
+
+    return _process
 
 
 def default_ports() -> RuntimePorts:
@@ -73,6 +89,7 @@ def default_ports() -> RuntimePorts:
         replace_word=_replace,
         copy_selection=manual_ops.copy_selection,
         paste_text=manual_ops.paste_text,
+        get_foreground_process=get_foreground_layout_process(),
     )
 
 
@@ -96,13 +113,16 @@ class Runtime:
         settings: Settings | None = None,
         *,
         ports: RuntimePorts | None = None,
+        settings_path: Path | None = None,
     ) -> None:
         self.settings = settings if settings is not None else Settings()
+        self.settings_path = settings_path
         self._ports = ports if ports is not None else default_ports()
         self._matcher = HotkeyMatcher(self.settings.hotkeys.parse())
         self._toggler = SelectionToggler()
         self._detector: Detector | None = None
         self._autoreplace: AutoReplace | None = None
+        self._exclusions: Exclusions | None = None
         self._rebuild_core()
         #: последнее слово (VK) и признак «завершено пробелом»
         self._last_word_vks: list[int] | None = None
@@ -115,17 +135,59 @@ class Runtime:
         freq: dict[Language, dict[str, int]] = {
             lang: load_bundled_frequencies(lang) for lang in ("en", "ru")
         }
-        config = DetectorConfig(min_word_len=self.settings.min_word_len)
+        config = DetectorConfig(
+            min_word_len=self.settings.min_word_len,
+            excluded_words=frozenset(self.settings.excluded_words),
+        )
         self._detector = Detector(freq, config)
         self._autoreplace = AutoReplace(
             self._detector, enabled=self.settings.autoreplace_enabled
         )
+        self._exclusions = Exclusions.from_settings(
+            self.settings.excluded_apps, self.settings.excluded_words
+        )
 
     def apply_settings(self, settings: Settings) -> None:
-        """Применить новые настройки без перезапуска."""
+        """Применить новые настройки без перезапуска (с сохранением на диск)."""
         self.settings = settings
         self._matcher.set_hotkeys(settings.hotkeys.parse())
         self._rebuild_core()
+        self._save_settings()
+
+    def _save_settings(self) -> None:
+        if self.settings_path is not None:
+            self.settings.save(self.settings_path)
+
+    def add_word_to_exclusions(self, word: str) -> None:
+        """Добавить слово в исключения (вызывается из меню трея).
+
+        Слово в любом регистре; дубликаты игнорируются; настройки
+        сохраняются на диск и применяются сразу.
+        """
+        word = normalize_word(word)
+        if not word or word in self.settings.excluded_words:
+            return
+        self.settings.excluded_words.append(word)
+        self._rebuild_core()
+        self._save_settings()
+
+    def remove_word_from_exclusions(self, word: str) -> None:
+        """Убрать слово из исключений."""
+        word = normalize_word(word)
+        if word not in self.settings.excluded_words:
+            return
+        self.settings.excluded_words.remove(word)
+        self._rebuild_core()
+        self._save_settings()
+
+    def _app_excluded(self) -> bool:
+        """Активное окно — приложение-исключение (никаких вмешательств)."""
+        assert self._exclusions is not None
+        try:
+            name = self._ports.get_foreground_process()
+        except RuntimeError:
+            return False
+        return self._exclusions.is_app_excluded(name)
 
     # --- события хука ---
 
@@ -140,6 +202,9 @@ class Runtime:
         """Обработать событие клавиатуры (вызывается из колбэка хука)."""
         if injected:
             return
+        # в приложениях-исключениях никаких вмешательств:
+        # события идут в матчер (состояние не ломаем), но действия подавляем
+        app_excluded = self._app_excluded()
         # слово завершилось: запомнить ДО хоткеев — Pause несёт свежее слово
         if kind == "down" and word_vks:
             self._last_word_vks = list(word_vks)
@@ -147,6 +212,7 @@ class Runtime:
 
         if (
             self.settings.autoreplace_enabled
+            and not app_excluded
             and kind == "down"
             and vk == VK_SPACE
             and word_vks
@@ -154,7 +220,7 @@ class Runtime:
             self._autoreplace_word(word_vks)
 
         action = self._matcher.on_key(kind, vk)
-        if action:
+        if action and not app_excluded:
             self._fire_action(action)
 
     # --- действия ---

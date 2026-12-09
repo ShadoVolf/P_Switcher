@@ -15,6 +15,7 @@ from pswitcher.runtime import Runtime, RuntimePorts
 @dataclasses.dataclass
 class FakePorts:
     layout: Literal["en", "ru"] = "en"
+    foreground_process: str | None = None
     current_calls: list[str] = dataclasses.field(default_factory=list)
     switch_calls: list[str] = dataclasses.field(default_factory=list)
     replacements: list[tuple[int, str]] = dataclasses.field(default_factory=list)
@@ -33,6 +34,7 @@ class FakePorts:
             copy_selection=self._copy,
             paste_text=self._paste,
             on_state_changed=self._notify,
+            get_foreground_process=lambda: self.foreground_process,
         )
 
     def _switch(self, lang: str) -> bool:
@@ -190,6 +192,76 @@ class TestApplySettings:
         # 6-буквенное слово короче нового минимума — не трогаем
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
         assert fake.replacements == []
+
+
+class TestExclusions:
+    def test_no_interventions_in_excluded_app(self) -> None:
+        """В менеджере паролей — ни автозамены, ни ручных действий."""
+        ports = FakePorts(foreground_process="KeePass.exe")
+        runtime = Runtime(Settings(), ports=ports.to_ports())
+        # автозамена по пробелу подавлена
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        assert ports.replacements == []
+        # ручная конвертация Pause подавлена
+        runtime.handle_event("down", KEY_NAMES["pause"], word_vks=GHBDTN_VKS)
+        assert ports.replacements == []
+        # переключение правым Ctrl подавлено
+        runtime.handle_event("down", KEY_NAMES["rcontrol"])
+        runtime.handle_event("up", KEY_NAMES["rcontrol"])
+        assert ports.switch_calls == []
+
+    def test_normal_app_not_excluded(self) -> None:
+        ports = FakePorts(foreground_process="notepad.exe")
+        runtime = Runtime(Settings(), ports=ports.to_ports())
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        assert ports.replacements == [(7, "привет ")]
+
+    def test_excluded_word_not_converted(self) -> None:
+        """Слово-исключение детектор не переключает."""
+        settings = Settings()
+        settings.excluded_words = ["ghbdtn"]
+        runtime, fake = make_runtime(settings=settings)
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == []
+
+    def test_add_word_to_exclusions_applies_immediately(self) -> None:
+        runtime, fake = make_runtime()
+        # до добавления слово конвертируется
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == [(7, "привет ")]
+        # добавляем в исключения (как из меню трея)
+        runtime.add_word_to_exclusions("Ghbdtn")
+        assert runtime.settings.excluded_words == ["ghbdtn"]
+        fake.replacements.clear()
+        # теперь не конвертируется
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == []
+
+    def test_add_word_saves_settings_to_disk(self, tmp_path) -> None:
+        import json
+
+        path = tmp_path / "settings.json"
+        runtime, _ = make_runtime()
+        runtime.settings_path = path
+        runtime.add_word_to_exclusions("тест")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["excluded_words"] == ["тест"]
+
+    def test_remove_word_from_exclusions(self) -> None:
+        settings = Settings()
+        settings.excluded_words = ["ghbdtn"]
+        runtime, fake = make_runtime(settings=settings)
+        runtime.remove_word_from_exclusions("GHBdtN")
+        assert runtime.settings.excluded_words == []
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == [(7, "привет ")]
+
+    def test_duplicate_word_not_added(self) -> None:
+        settings = Settings()
+        settings.excluded_words = ["ghbdtn"]
+        runtime, _ = make_runtime(settings=settings)
+        runtime.add_word_to_exclusions("GHBdtN")
+        assert runtime.settings.excluded_words == ["ghbdtn"]
 
 
 class TestStartStop:

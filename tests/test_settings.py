@@ -32,8 +32,15 @@ class TestRoundtrip:
         s.autoreplace_enabled = False
         s.min_word_len = 3
         s.hotkeys.convert_last_word = "F9"
+        s.excluded_apps = ["mygame"]
+        s.excluded_words = ["тест", "ghbdtn"]
         restored = Settings.from_dict(s.to_dict())
         assert restored == s
+
+    def test_default_excluded_apps_are_managers(self) -> None:
+        s = Settings()
+        assert "keepassxc" in s.excluded_apps
+        assert s.excluded_words == []
 
     def test_unknown_keys_ignored(self) -> None:
         data = Settings().to_dict()
