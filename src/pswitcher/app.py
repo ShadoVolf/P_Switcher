@@ -69,8 +69,11 @@ def main() -> int:
 
 def _run_gui(runtime: Runtime) -> int:
     """Трей + окна PySide6; блокируется до выхода из меню трея."""
+    from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QApplication
 
+    from pswitcher.core.textops import EditSpan
+    from pswitcher.ui.confirmation import ConfirmationDialog
     from pswitcher.ui.settings_dialog import SettingsDialog
     from pswitcher.ui.tray import TrayIcon
 
@@ -98,7 +101,41 @@ def _run_gui(runtime: Runtime) -> int:
         settings_dialog = None
         tray.update_state()
 
-    tray = TrayIcon(runtime, open_settings=open_settings, on_quit=quit_app)
+    class ConfirmationBridge(QObject):
+        """Мост поток хука → GUI-поток: показывает окно подтверждения."""
+
+        requested = Signal(str, list, bool)
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._dialog: ConfirmationDialog | None = None
+            self.requested.connect(self._show)  # queued: событие в GUI-поток
+
+        def _show(self, original: str, edits: list[EditSpan], warning: bool) -> None:
+            if self._dialog is not None and self._dialog.isVisible():
+                self._dialog.raise_()
+                return
+            runtime.set_ui_busy(True)  # автозамена не портит ввод в диалоге
+            dialog = ConfirmationDialog(original, edits, too_many_edits=warning)
+            self._dialog = dialog
+            dialog.exec()
+            self._dialog = None
+            runtime.set_ui_busy(False)
+            if dialog.result() == ConfirmationDialog.DialogCode.Accepted:
+                runtime.paste_confirmed(dialog.applied_text())
+
+    bridge = ConfirmationBridge()
+    runtime.set_confirmation_window(
+        lambda original, edits, warning: bridge.requested.emit(
+            original, edits, warning
+        )
+    )
+
+    tray = TrayIcon(
+        runtime,
+        open_settings=open_settings,
+        on_quit=quit_app,
+    )
     runtime.set_state_listener(tray.update_state)
     tray.start()
 

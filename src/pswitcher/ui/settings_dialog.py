@@ -55,6 +55,7 @@ ACTION_LABELS: dict[str, str] = {
     "convert_selection": "Конвертация выделенного текста",
     "switch_layout": "Смена раскладки (EN↔RU)",
     "toggle_autoreplace": "Вкл/выкл автопереключения",
+    "check_typos": "Проверка опечаток (офлайн)",
     "check_spelling": "Проверка орфографии онлайн",
     "ai_correct": "AI-коррекция",
 }

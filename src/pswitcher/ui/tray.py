@@ -177,6 +177,10 @@ class TrayIcon(QSystemTrayIcon):
 
         self._menu.addMenu(self._profiles_menu())
 
+        typos = QAction("Проверка опечаток (офлайн)", self._menu)
+        typos.triggered.connect(self._runtime.check_typos_offline)
+        self._menu.addAction(typos)
+
         last_word = self._runtime.last_word()
         if last_word:
             exclude = QAction(f"Слово «{last_word}» — в исключения", self._menu)

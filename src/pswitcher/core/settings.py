@@ -29,6 +29,8 @@ class HotkeySettings:
     toggle_autoreplace: str | None = "Ctrl+Alt+Insert"
     check_spelling: str | None = "Ctrl+Alt+L"
     ai_correct: str | None = "Ctrl+Shift+F"
+    #: офлайн-проверка опечаток (результат в окне подтверждения)
+    check_typos: str | None = None
 
     def specs(self) -> dict[str, str | None]:
         return {
@@ -38,6 +40,7 @@ class HotkeySettings:
             "toggle_autoreplace": self.toggle_autoreplace,
             "check_spelling": self.check_spelling,
             "ai_correct": self.ai_correct,
+            "check_typos": self.check_typos,
         }
 
     def parse(self) -> dict[str, Hotkey]:

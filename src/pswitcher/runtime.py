@@ -34,7 +34,8 @@ from pswitcher.core.hotkeys import (
 from pswitcher.core.layout import Language
 from pswitcher.core.settings import Settings
 from pswitcher.core.spellcheck import SpellChecker, SpellcheckError, detect_language
-from pswitcher.core.textops import layout_convert_auto
+from pswitcher.core.spelling import OfflineTypoCorrector, SpellingConfig
+from pswitcher.core.textops import EditSpan, layout_convert_auto
 from pswitcher.core.vk_map import vks_to_word
 from pswitcher.win.keyboard_hook import KeyboardHook
 
@@ -59,6 +60,9 @@ class RuntimePorts:
     get_foreground_process: Callable[[], str | None] = lambda: None
     #: уведомление UI об изменении состояния (вкл/выкл автозамены)
     on_state_changed: Callable[[], None] | None = None
+    #: показать окно подтверждения правок (асинхронно, из любого потока):
+    #: (исходный текст, правки EditSpan, признак «слишком много правок»)
+    show_confirmation: Callable[[str, list[EditSpan], bool], None] | None = None
 
 
 def get_foreground_layout_process() -> Callable[[], str | None]:
@@ -145,6 +149,9 @@ class Runtime:
         self._ai_corrector_external = ai_corrector is not None
         self._key_protector = key_protector
         self._ai_corrector = ai_corrector
+        self._offline_corrector: OfflineTypoCorrector | None = None
+        #: UI занят (открыто окно подтверждения) — автозамена и хоткеи подавлены
+        self._ui_busy = False
         self._rebuild_core()
         #: последнее слово (VK) и признак «завершено пробелом»
         self._last_word_vks: list[int] | None = None
@@ -185,6 +192,10 @@ class Runtime:
         )
         self._exclusions = Exclusions.from_settings(
             self.settings.excluded_apps, self.settings.excluded_words
+        )
+        self._offline_corrector = OfflineTypoCorrector(
+            freq,
+            config=SpellingConfig(min_word_len=self.settings.min_word_len),
         )
         if not self._ai_corrector_external:
             self._ai_corrector = self._make_ai_corrector()
@@ -227,6 +238,25 @@ class Runtime:
         self._ports = dataclasses.replace(
             self._ports, on_state_changed=callback
         )
+
+    def set_confirmation_window(
+        self, callback: Callable[[str, list[EditSpan], bool], None] | None
+    ) -> None:
+        """Подключить окно подтверждения правок (UI-режим).
+
+        Колбэк вызывается из потока хука и обязан быть асинхронным
+        (окно открывается в GUI-потоке через очередь событий).
+        """
+        self._ports = dataclasses.replace(self._ports, show_confirmation=callback)
+
+    def set_ui_busy(self, busy: bool) -> None:
+        """UI занят (модальное окно открыто): подавить автозамену и хоткеи."""
+        self._ui_busy = busy
+
+    def paste_confirmed(self, text: str) -> None:
+        """Вставить подтверждённый текст в приложение (из окна подтверждения)."""
+        if text:
+            self._ports.paste_text(text)
 
     def current_layout(self) -> Language | None:
         """Раскладка активного окна (None — не определена)."""
@@ -295,6 +325,7 @@ class Runtime:
         if (
             self.settings.autoreplace_enabled
             and not app_excluded
+            and not self._ui_busy
             and kind == "down"
             and vk == VK_SPACE
             and word_vks
@@ -302,7 +333,7 @@ class Runtime:
             self._autoreplace_word(word_vks)
 
         action = self._matcher.on_key(kind, vk)
-        if action and not app_excluded:
+        if action and not app_excluded and not self._ui_busy:
             self._fire_action(action)
 
     # --- действия ---
@@ -354,6 +385,8 @@ class Runtime:
             self.switch_layout()
         elif action == "check_spelling":
             self.check_spelling_online()
+        elif action == "check_typos":
+            self.check_typos_offline()
         elif action == "ai_correct":
             self.ai_correct()
         else:
@@ -457,8 +490,9 @@ class Runtime:
         """Ctrl+Shift+F: AI-коррекция выделенного (или последнего слова).
 
         Жёсткий промпт допускает только орфографию/пунктуацию/явную
-        грамматику; дифф правок готов для окна подтверждения; при
-        слишком многих правках — предупреждение.
+        грамматику; правки проходят через окно подтверждения (без
+        подтверждения текст не меняется); без UI правки применяются
+        сразу, предупреждение о слишком многих правках — в лог.
         """
         if self._ai_corrector is None:
             logger.debug("ai_correct: AI не настроен")
@@ -478,13 +512,47 @@ class Runtime:
         except AICorrectionError as exc:
             logger.warning("AI-коррекция не удалась: %s", exc)
             return
+        if correction.corrected == text:
+            logger.debug("ai_correct: правок нет")
+            return
         if correction.too_many_edits:
-            logger.warning(
-                "AI: слишком много правок (%d) — проверьте текст в окне подтверждения",
-                len(correction.edits()),
+            logger.warning("AI: слишком много правок (%d)", len(correction.edits()))
+        if self._ports.show_confirmation is not None:
+            self._ports.show_confirmation(
+                text, correction.edits(), correction.too_many_edits
             )
-        if correction.corrected != text:
-            self._ports.paste_text(correction.corrected)
+            return
+        self._ports.paste_text(correction.corrected)
+
+    def check_typos_offline(self) -> None:
+        """Офлайн-проверка выделенного текста по словарю (без интернета).
+
+        Правки проходят через окно подтверждения: без подтверждения
+        текст не меняется. В консольном режиме (окна нет) применяется
+        лучший кандидат каждого слова.
+        """
+        if self._offline_corrector is None:
+            logger.debug("check_typos: офлайн-корректор не готов")
+            return
+        try:
+            text = self._ports.copy_selection()
+        except RuntimeError:
+            logger.debug("check_typos: платформа не поддерживается")
+            return
+        if not text:
+            logger.debug("check_typos: выделения нет")
+            return
+        lang = detect_language(text)
+        edits = self._offline_corrector.check_text(text, lang)
+        if not edits:
+            logger.debug("check_typos: опечаток не найдено")
+            return
+        fallback = self._offline_corrector.apply_text(text, edits)
+        if self._ports.show_confirmation is not None:
+            warning = len(edits) >= self.settings.ai.max_edits_warning
+            self._ports.show_confirmation(text, edits, warning)
+            return
+        self._ports.paste_text(fallback)
 
     def _last_word(self) -> str | None:
         """Последнее набранное слово как текст (для fallback AI-проверки)."""

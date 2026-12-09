@@ -22,6 +22,12 @@ class FakePorts:
     copied: list[str | None] = dataclasses.field(default_factory=list)
     pasted: list[str] = dataclasses.field(default_factory=list)
     state_notifications: int = 0
+    #: окно подтверждения подключено (show_confirmation)
+    use_confirmation: bool = False
+    #: вызовы окна подтверждения: (исходный текст, правки, предупреждение)
+    confirm_calls: list[tuple[str, list, bool]] = dataclasses.field(
+        default_factory=list
+    )
 
     def copy_selection_result(self) -> str | None:
         return self.copied[-1] if self.copied else None
@@ -35,7 +41,11 @@ class FakePorts:
             paste_text=self._paste,
             on_state_changed=self._notify,
             get_foreground_process=lambda: self.foreground_process,
+            show_confirmation=self._confirm if self.use_confirmation else None,
         )
+
+    def _confirm(self, original: str, edits: list, warning: bool) -> None:
+        self.confirm_calls.append((original, edits, warning))
 
     def _switch(self, lang: str) -> bool:
         self.switch_calls.append(lang)
@@ -370,3 +380,102 @@ class TestStartStop:
         runtime, _fake = make_runtime()
         with pytest.raises(RuntimeError):
             runtime.start()
+
+
+class TestConfirmationFlow:
+    """Окно подтверждения: правки показываются, без подтверждения текст не меняется."""
+
+    def _ai(self, corrected: str, too_many: bool = False):
+        from pswitcher.core.ai import AICorrection
+
+        class _FakeAI:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def check(self, text: str, lang: str = "auto") -> AICorrection:
+                self.calls.append(text)
+                return AICorrection(
+                    text=text,
+                    corrected=corrected,
+                    model="m",
+                    too_many_edits=too_many,
+                )
+
+        return _FakeAI()
+
+    def test_ai_correct_shows_confirmation_and_pastes_confirmed(self) -> None:
+        ports = FakePorts(use_confirmation=True)
+        ports.copied = ["превет"]
+        settings = Settings()
+        settings.autoreplace_enabled = False
+        runtime = Runtime(settings, ports=ports.to_ports(), ai_corrector=self._ai("привет"))
+        runtime.ai_correct()
+        # окно получило правки, вставки ещё не было
+        assert len(ports.confirm_calls) == 1
+        original, edits, warning = ports.confirm_calls[0]
+        assert original == "превет"
+        assert any(e.replacement == "привет" for e in edits)
+        assert warning is False
+        assert ports.pasted == []
+        # пользователь подтвердил результат — теперь вставка
+        runtime.paste_confirmed("привет")
+        assert ports.pasted == ["привет"]
+
+    def test_ai_correct_confirmation_warning_flag(self) -> None:
+        ports = FakePorts(use_confirmation=True)
+        ports.copied = ["превет мир"]
+        settings = Settings()
+        settings.autoreplace_enabled = False
+        runtime = Runtime(
+            settings,
+            ports=ports.to_ports(),
+            ai_corrector=self._ai("привет мир и ещё", too_many=True),
+        )
+        runtime.ai_correct()
+        assert ports.confirm_calls[0][2] is True  # предупреждение передано
+
+    def test_ai_correct_without_ui_pastes_directly(self) -> None:
+        ports = FakePorts()
+        ports.copied = ["превет"]
+        settings = Settings()
+        settings.autoreplace_enabled = False
+        runtime = Runtime(settings, ports=ports.to_ports(), ai_corrector=self._ai("привет"))
+        runtime.ai_correct()
+        assert ports.confirm_calls == []
+        assert ports.pasted == ["привет"]
+
+    def test_check_typos_offline_routes_through_confirmation(self) -> None:
+        ports = FakePorts(use_confirmation=True)
+        ports.copied = ["превет мир"]
+        runtime = Runtime(Settings(), ports=ports.to_ports())
+        runtime.check_typos_offline()
+        original, edits, _warning = ports.confirm_calls[0]
+        assert original == "превет мир"
+        assert edits  # офлайн-корректор нашёл опечатку
+        assert ports.pasted == []
+        runtime.paste_confirmed("привет мир")
+        assert ports.pasted == ["привет мир"]
+
+    def test_check_typos_offline_without_ui_applies_directly(self) -> None:
+        ports = FakePorts()
+        ports.copied = ["превет мир"]
+        runtime = Runtime(Settings(), ports=ports.to_ports())
+        runtime.check_typos_offline()
+        assert ports.pasted == ["привет мир"]
+
+    def test_check_typos_no_selection_noop(self) -> None:
+        ports = FakePorts(use_confirmation=True)
+        runtime = Runtime(Settings(), ports=ports.to_ports())
+        runtime.check_typos_offline()
+        assert ports.confirm_calls == []
+        assert ports.pasted == []
+
+    def test_ui_busy_suppresses_autoreplace_and_hotkeys(self) -> None:
+        runtime, fake = make_runtime()
+        runtime.set_ui_busy(True)
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        runtime.handle_event("down", KEY_NAMES["pause"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == []
+        runtime.set_ui_busy(False)
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == [(7, "привет ")]
