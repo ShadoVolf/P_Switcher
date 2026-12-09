@@ -43,7 +43,7 @@ tests/         # pytest, только ядро + конвертация/дифф
 
 ### Этап 3. Автозамена и горячие клавиши
 - [x] **9. Автозамена по пробелу** — AutoReplace + vk_map: convert/fix_case, регистр, детектор; отмена через ReplacementSession. [#9](https://github.com/ShadoVolf/P_Switcher/issues/9) ✅ 2026-12-08
-- [ ] **10. Горячие клавиши** — Pause: конвертация последнего слова; Shift+Pause: выделенный текст (повторное нажатие возвращает); правый Ctrl: EN↔RU; Ctrl+Alt+Insert: вкл/выкл автопереключения. Все сочетания настраиваемые. [#10](https://github.com/ShadoVolf/P_Switcher/issues/10)
+- [x] **10. Горячие клавиши** — Pause: конвертация последнего слова; Shift+Pause: выделенный текст (повторное нажатие возвращает); правый Ctrl: EN↔RU; Ctrl+Alt+Insert: вкл/выкл автопереключения. Все сочетания настраиваемые. [#10](https://github.com/ShadoVolf/P_Switcher/issues/10) ✅ 2026-12-09 — core/hotkeys (модель, парсинг, матчер, конфликты, тогглер), core/settings (JSON, применение без перезапуска), win/layout_switch (WM_INPUTLANGCHANGEREQUEST), win/manual_ops (Ctrl+C/Ctrl+V), runtime (сборка), app.py
 - [ ] **11. Исключения** — список приложений-исключений (по exe; по умолчанию менеджеры паролей), слова-исключения, добавление слова в исключения из трея. [#11](https://github.com/ShadoVolf/P_Switcher/issues/11)
 
 ### Этап 4. Орфография и AI

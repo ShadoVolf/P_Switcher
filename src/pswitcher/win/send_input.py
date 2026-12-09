@@ -155,6 +155,19 @@ def send_vk(vk: int, *, up: bool = False, extended: bool = False) -> int:
     return _send([_kb_input(vk=vk, flags=flags)])
 
 
+def send_combo(*vks: int) -> int:
+    """Нажать сочетание: все VK вниз по порядку, вверх — в обратном.
+
+    Пример: send_combo(VK_CONTROL, ord('C')) — Ctrl+C.
+    """
+    if not vks:
+        return 0
+    events: list[INPUT] = [_kb_input(vk=vk) for vk in vks]
+    for vk in reversed(vks):
+        events.append(_kb_input(vk=vk, flags=KEYEVENTF_KEYUP))
+    return _send(events)
+
+
 @dataclasses.dataclass
 class ReplacementSession:
     """Сессия замены слова с возможностью отмены.

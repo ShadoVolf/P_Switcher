@@ -1,0 +1,79 @@
+"""Тесты настроек: дефолты, JSON-персистентность, повреждённые данные."""
+
+import json
+
+from pswitcher.core.hotkeys import Hotkey
+from pswitcher.core.settings import Settings, hotkey_conflicts
+
+
+class TestDefaults:
+    def test_default_hotkeys(self) -> None:
+        s = Settings()
+        assert s.autoreplace_enabled
+        assert s.hotkeys.convert_last_word == "Pause"
+        assert s.hotkeys.convert_selection == "Shift+Pause"
+        assert s.hotkeys.switch_layout == "RControl"
+        assert s.hotkeys.toggle_autoreplace == "Ctrl+Alt+Insert"
+
+    def test_defaults_parse_without_conflicts(self) -> None:
+        s = Settings()
+        assert s.hotkeys.parse() == {
+            "convert_last_word": Hotkey.parse("Pause"),
+            "convert_selection": Hotkey.parse("Shift+Pause"),
+            "switch_layout": Hotkey.parse("RControl"),
+            "toggle_autoreplace": Hotkey.parse("Ctrl+Alt+Insert"),
+        }
+        assert hotkey_conflicts(s) == {}
+
+
+class TestRoundtrip:
+    def test_to_dict_from_dict(self) -> None:
+        s = Settings()
+        s.autoreplace_enabled = False
+        s.min_word_len = 3
+        s.hotkeys.convert_last_word = "F9"
+        restored = Settings.from_dict(s.to_dict())
+        assert restored == s
+
+    def test_unknown_keys_ignored(self) -> None:
+        data = Settings().to_dict()
+        data["future_field"] = "value"
+        data["hotkeys"]["future"] = "x"
+        assert Settings.from_dict(data) == Settings()
+
+    def test_missing_fields_defaults(self) -> None:
+        assert Settings.from_dict({}) == Settings()
+        assert Settings.from_dict(None) == Settings()
+
+    def test_invalid_hotkey_spec_falls_back(self) -> None:
+        data = Settings().to_dict()
+        data["hotkeys"]["convert_last_word"] = "NoSuchKey"
+        restored = Settings.from_dict(data)
+        parsed = restored.hotkeys.parse()
+        # невалидный спек заменён дефолтным Pause
+        assert parsed["convert_last_word"] == Hotkey.parse("Pause")
+
+
+class TestPersistence:
+    def test_save_load(self, tmp_path) -> None:
+        path = tmp_path / "cfg" / "settings.json"
+        s = Settings()
+        s.autoreplace_enabled = False
+        s.hotkeys.switch_layout = "RShift"
+        s.save(path)
+        loaded = Settings.load(path)
+        assert loaded == s
+
+    def test_load_missing_file_returns_defaults(self, tmp_path) -> None:
+        assert Settings.load(tmp_path / "nope.json") == Settings()
+
+    def test_load_corrupt_json_returns_defaults(self, tmp_path) -> None:
+        path = tmp_path / "settings.json"
+        path.write_text("{не json", encoding="utf-8")
+        assert Settings.load(path) == Settings()
+
+    def test_saved_file_is_valid_json(self, tmp_path) -> None:
+        path = tmp_path / "settings.json"
+        Settings().save(path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["hotkeys"]["convert_selection"] == "Shift+Pause"

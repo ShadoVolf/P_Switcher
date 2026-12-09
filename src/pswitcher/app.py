@@ -1,11 +1,15 @@
 """Точка входа приложения.
 
-Пока это каркас: настройка логирования и проверка запуска.
-Сборка сервисов и интерфейса подключается по плану (plan.md, issues #6-#18).
+Собирает Runtime (настройки + ядро + хоткеи) и запускает хук клавиатуры.
+UI (трей, окна) подключается на этапе 5 плана; до него процесс живёт
+в консоли и реагирует на горячие клавиши.
 """
+
+from __future__ import annotations
 
 import logging
 import sys
+import time
 
 from pswitcher import __version__
 
@@ -13,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 def setup_logging(level: int = logging.INFO) -> None:
-    """Настроить корневое логирование приложения."""
+    """Настроить корневое логирование приложения (без текста пользователя)."""
     logging.basicConfig(
         level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -24,9 +28,35 @@ def setup_logging(level: int = logging.INFO) -> None:
 def main() -> int:
     """Запустить приложение. Возвращает код завершения процесса."""
     setup_logging()
-    app_logger = logging.getLogger("pswitcher")
-    app_logger.info("P_Switcher %s запущен", __version__)
-    app_logger.info("Каркас: функциональность подключается по этапам плана (plan.md)")
+    logger.info("P_Switcher %s запущен", __version__)
+
+    if sys.platform != "win32":
+        logger.error(
+            "P_Switcher работает только на Windows 10/11 x64 "
+            "(ядро и тесты кроссплатформенны)"
+        )
+        return 1
+
+    from pswitcher.core.settings import Settings
+    from pswitcher.runtime import Runtime, default_settings_path
+
+    settings_path = default_settings_path()
+    settings = Settings.load(settings_path)
+    runtime = Runtime(settings)
+    try:
+        runtime.start()
+    except RuntimeError as exc:
+        logger.error("не удалось запустить хук: %s", exc)
+        return 1
+
+    logger.info("горячие клавиши активны; Ctrl+C в консоли — выход")
+    try:
+        while runtime.is_running:
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        logger.info("остановка по Ctrl+C")
+    finally:
+        runtime.stop()
     return 0
 
 

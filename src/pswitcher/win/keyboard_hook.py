@@ -56,6 +56,7 @@ VK_RCONTROL = 0xA3
 VK_LMENU = 0xA4
 VK_RMENU = 0xA5
 VK_PACKET = 0xE7  # unicode via SendInput
+VK_PAUSE = 0x13  # завершает слово: конвертация последнего слова по хоткею
 
 # разделители слова (VK)
 _WORD_BREAKERS: frozenset[int] = frozenset(
@@ -64,6 +65,7 @@ _WORD_BREAKERS: frozenset[int] = frozenset(
         VK_RETURN,
         VK_TAB,
         VK_ESCAPE,
+        VK_PAUSE,
         # пунктуация как VK часто совпадает с OEM; пробел/enter достаточно
         # для автозамены по пробелу; остальное сбросит буфер через is_printable
     }

@@ -1,0 +1,290 @@
+"""Сборка ядра в работающее приложение: события хука -> действия.
+
+Runtime держит настройки, детектор, автозамену и матчер хоткеев, обрабатывает
+клавиатурные события и вызывает платформенные операции через порты
+(RuntimePorts). Логика решений — целиком в core; win-слой только исполняет.
+
+Порты подменяются в тестах, поэтому сам Runtime платформонезависим.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+from collections.abc import Callable
+from pathlib import Path
+from typing import Literal
+
+from pswitcher.core.autoreplace import AutoReplace, apply_case_from_source
+from pswitcher.core.detector import Detector, DetectorConfig, load_bundled_frequencies
+from pswitcher.core.hotkeys import (
+    KEY_NAMES,
+    VK_PAUSE,
+    VK_SPACE,
+    HotkeyMatcher,
+    SelectionToggler,
+)
+from pswitcher.core.layout import Language
+from pswitcher.core.settings import Settings
+from pswitcher.core.textops import layout_convert_auto
+from pswitcher.core.vk_map import vks_to_word
+from pswitcher.win.keyboard_hook import KeyboardHook
+
+logger = logging.getLogger(__name__)
+
+
+@dataclasses.dataclass(frozen=True)
+class RuntimePorts:
+    """Платформенные операции (в тестах подменяются фейками)."""
+
+    #: переключить раскладку ОС на язык
+    switch_layout: Callable[[Language], bool]
+    #: текущая раскладка активного окна (None — неизвестна)
+    get_current_layout: Callable[[], Language | None]
+    #: стереть char_count символов Backspace и напечатать text
+    replace_word: Callable[[int, str], bool]
+    #: Ctrl+C и чтение выделенного (None — выделения нет)
+    copy_selection: Callable[[], str | None]
+    #: заменить выделение вставкой text (Ctrl+V)
+    paste_text: Callable[[str], bool]
+    #: уведомление UI об изменении состояния (вкл/выкл автозамены)
+    on_state_changed: Callable[[], None] | None = None
+
+
+def default_ports() -> RuntimePorts:
+    """Порты для Windows; на других платформах вызовы поднимут RuntimeError."""
+    from pswitcher.win import manual_ops
+    from pswitcher.win.keyboard_hook import get_foreground_layout_lang
+    from pswitcher.win.layout_switch import switch_layout
+    from pswitcher.win.send_input import replace_word
+
+    def _switch(lang: Language) -> bool:
+        return switch_layout(lang)
+
+    def _current() -> Language | None:
+        return get_foreground_layout_lang()
+
+    def _replace(char_count: int, text: str) -> bool:
+        return replace_word(char_count, text)
+
+    return RuntimePorts(
+        switch_layout=_switch,
+        get_current_layout=_current,
+        replace_word=_replace,
+        copy_selection=manual_ops.copy_selection,
+        paste_text=manual_ops.paste_text,
+    )
+
+
+def default_settings_path() -> Path:
+    """Путь к настройкам: %APPDATA%/P_Switcher/settings.json (или HOME)."""
+    import os
+    import sys
+
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or str(Path.home())
+    else:
+        base = str(Path.home())
+    return Path(base) / "P_Switcher" / "settings.json"
+
+
+class Runtime:
+    """Живое приложение без UI: хук -> автозамена/хоткеи -> win-операции."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        ports: RuntimePorts | None = None,
+    ) -> None:
+        self.settings = settings if settings is not None else Settings()
+        self._ports = ports if ports is not None else default_ports()
+        self._matcher = HotkeyMatcher(self.settings.hotkeys.parse())
+        self._toggler = SelectionToggler()
+        self._detector: Detector | None = None
+        self._autoreplace: AutoReplace | None = None
+        self._rebuild_core()
+        #: последнее слово (VK) и признак «завершено пробелом»
+        self._last_word_vks: list[int] | None = None
+        self._last_word_spaced: bool = False
+        self._hook: KeyboardHook | None = None
+
+    # --- сборка ---
+
+    def _rebuild_core(self) -> None:
+        freq: dict[Language, dict[str, int]] = {
+            lang: load_bundled_frequencies(lang) for lang in ("en", "ru")
+        }
+        config = DetectorConfig(min_word_len=self.settings.min_word_len)
+        self._detector = Detector(freq, config)
+        self._autoreplace = AutoReplace(
+            self._detector, enabled=self.settings.autoreplace_enabled
+        )
+
+    def apply_settings(self, settings: Settings) -> None:
+        """Применить новые настройки без перезапуска."""
+        self.settings = settings
+        self._matcher.set_hotkeys(settings.hotkeys.parse())
+        self._rebuild_core()
+
+    # --- события хука ---
+
+    def handle_event(
+        self,
+        kind: Literal["down", "up"],
+        vk: int,
+        *,
+        injected: bool = False,
+        word_vks: list[int] | None = None,
+    ) -> None:
+        """Обработать событие клавиатуры (вызывается из колбэка хука)."""
+        if injected:
+            return
+        # слово завершилось: запомнить ДО хоткеев — Pause несёт свежее слово
+        if kind == "down" and word_vks:
+            self._last_word_vks = list(word_vks)
+            self._last_word_spaced = vk == VK_SPACE
+
+        if (
+            self.settings.autoreplace_enabled
+            and kind == "down"
+            and vk == VK_SPACE
+            and word_vks
+        ):
+            self._autoreplace_word(word_vks)
+
+        action = self._matcher.on_key(kind, vk)
+        if action:
+            self._fire_action(action)
+
+    # --- действия ---
+
+    def _current_layout(self) -> Language | None:
+        try:
+            return self._ports.get_current_layout()
+        except RuntimeError:
+            return None
+
+    def _autoreplace_word(self, word_vks: list[int]) -> None:
+        assert self._autoreplace is not None
+        lang = self._current_layout()
+        if lang is None:
+            return
+        result = self._autoreplace.evaluate(word_vks, lang)
+        if result.action == "none" or result.replacement is None:
+            return
+        # стереть слово и завершивший его пробел, напечатать замену и пробел
+        ok = self._ports.replace_word(len(result.typed) + 1, result.replacement + " ")
+        if not ok:
+            logger.debug("автозамена отменена пользователем (%r)", result.typed)
+            return
+        if result.action == "convert" and result.target_lang is not None:
+            self._ports.switch_layout(result.target_lang)
+
+    def _fire_action(self, action: str) -> None:
+        if action == "toggle_autoreplace":
+            self.toggle_autoreplace()
+        elif action == "convert_last_word":
+            self.convert_last_word()
+        elif action == "convert_selection":
+            self.convert_selection()
+        elif action == "switch_layout":
+            self.switch_layout()
+        else:
+            logger.warning("неизвестное действие хоткея: %s", action)
+
+    def toggle_autoreplace(self) -> None:
+        """Вкл/выкл автопереключения."""
+        self.settings.autoreplace_enabled = not self.settings.autoreplace_enabled
+        if self._autoreplace is not None:
+            self._autoreplace.enabled = self.settings.autoreplace_enabled
+        state = "включено" if self.settings.autoreplace_enabled else "выключено"
+        logger.info("автопереключение %s", state)
+        if self._ports.on_state_changed is not None:
+            self._ports.on_state_changed()
+
+    def convert_last_word(self) -> None:
+        """Pause: конвертировать последнее слово в другой раскладке."""
+        if not self._last_word_vks:
+            logger.debug("convert_last_word: нет слова для конвертации")
+            return
+        lang = self._current_layout()
+        if lang is None:
+            return
+        word = vks_to_word(self._last_word_vks, lang)
+        if not word:
+            return
+        converted = apply_case_from_source(word, layout_convert_auto(word))
+        if converted == word:
+            logger.debug("convert_last_word: слово не меняется (%r)", word)
+            return
+        if self._last_word_spaced:
+            # стереть слово и пробел, напечатать замену и пробел
+            self._ports.replace_word(len(word) + 1, converted + " ")
+        else:
+            self._ports.replace_word(len(word), converted)
+        self._last_word_vks = None
+
+    def convert_selection(self) -> None:
+        """Shift+Pause: конвертировать выделение (повтор — вернуть обратно)."""
+        try:
+            text = self._ports.copy_selection()
+        except RuntimeError:
+            logger.debug("convert_selection: платформа не поддерживается")
+            return
+        if not text:
+            logger.debug("convert_selection: выделения нет")
+            self._toggler.reset()
+            return
+        converted = self._toggler.convert(text, layout_convert_auto(text))
+        if converted == text:
+            return
+        self._ports.paste_text(converted)
+
+    def switch_layout(self) -> None:
+        """Правый Ctrl: EN <-> RU."""
+        current = self._current_layout()
+        if current is None:
+            logger.debug("switch_layout: раскладка активного окна неизвестна")
+            return
+        target: Language = "ru" if current == "en" else "en"
+        self._ports.switch_layout(target)
+
+    # --- запуск хука ---
+
+    def start(self) -> None:
+        """Запустить хук клавиатуры (только Windows)."""
+        if self._hook is not None and self._hook.is_running:
+            return
+        hook = KeyboardHook(
+            on_event=lambda event, word_vks: self.handle_event(
+                event.kind,
+                event.vk,
+                injected=event.injected,
+                word_vks=word_vks,
+            )
+        )
+        hook.start()
+        self._hook = hook
+
+    def stop(self) -> None:
+        """Остановить хук."""
+        if self._hook is not None:
+            self._hook.stop()
+            self._hook = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._hook is not None and self._hook.is_running
+
+
+#: VK, завершающие слово (синхронизировано с _WORD_BREAKERS хука)
+WORD_BREAKER_VKS = frozenset(
+    {
+        VK_SPACE,
+        VK_PAUSE,
+        KEY_NAMES["return"],
+        KEY_NAMES["tab"],
+        KEY_NAMES["escape"],
+    }
+)
