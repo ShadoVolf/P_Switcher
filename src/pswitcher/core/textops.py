@@ -251,10 +251,14 @@ def compute_edits(original: str, corrected: str) -> list[EditSpan]:
 
 
 def apply_edits(original: str, edits: list[EditSpan]) -> str:
-    """Применить только accepted-правки (справа налево, чтобы индексы не съезжали)."""
+    """Применить только accepted-правки (справа налево, чтобы индексы не съезжали).
+
+    Правки с одинаковой позицией (вставки хвоста диффа) применяются в
+    обратном порядке списка — так фрагменты оказываются в исходном порядке.
+    """
+    accepted = [edit for edit in edits if edit.accepted]
     result = original
-    for edit in sorted(edits, key=lambda e: e.start, reverse=True):
-        if not edit.accepted:
-            continue
+    for index in sorted(range(len(accepted)), key=lambda i: (-accepted[i].start, -i)):
+        edit = accepted[index]
         result = result[: edit.start] + edit.replacement + result[edit.end :]
     return result

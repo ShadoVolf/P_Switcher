@@ -58,3 +58,18 @@ class TestRoundtrip:
         text = "abc ABC 123 !@# привет ПРИВЕТ"
         assert convert(text, "en", "en") == text
         assert convert(text, "ru", "ru") == text
+
+
+class TestHelpers:
+    def test_convert_to_russian(self) -> None:
+        from pswitcher.core.layout import convert_to_russian
+
+        assert convert_to_russian("ghbdtn") == "привет"
+        # символы вне карты переносятся как есть
+        assert convert_to_russian("привет 123") == "привет 123"
+
+    def test_convert_to_english(self) -> None:
+        from pswitcher.core.layout import convert_to_english
+
+        assert convert_to_english("руддщ") == "hello"
+        assert convert_to_english("hello 456") == "hello 456"

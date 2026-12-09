@@ -85,3 +85,74 @@ class TestDiff:
         assert len(edits) == 1
         assert edits[0].original == "b"
         assert edits[0].replacement == "x"
+
+
+class TestEdgeCases:
+    def test_unknown_case_mode_raises(self) -> None:
+        import pytest
+
+        from pswitcher.core.textops import change_case
+
+        with pytest.raises(ValueError):
+            change_case("текст", "unknown")  # type: ignore[arg-type]
+
+    def test_title_case_non_alpha_chunk(self) -> None:
+        from pswitcher.core.textops import change_case
+
+        # чанк без букв (цифры/знаки) переносится без изменений
+        assert change_case("123 привет", "title") == "123 Привет"
+
+    def test_translit_unmapped_chars_kept(self) -> None:
+        from pswitcher.core.textops import transliterate
+
+        # цифры и знаки вне таблицы — без изменений
+        assert transliterate("привет 2026!", "ru_en") == "privet 2026!"
+        assert transliterate("privet 2026!", "en_ru") == "привет 2026!"
+
+    def test_diff_whitespace_only(self) -> None:
+        from pswitcher.core.textops import compute_edits
+
+        edits = compute_edits("a  b", "a b")
+        assert len(edits) == 1
+        assert edits[0].original == "  "
+        assert edits[0].replacement == " "
+
+    def test_diff_tail_insert_and_delete(self) -> None:
+        from pswitcher.core.textops import apply_edits, compute_edits
+
+        # вставка в конец: привязка к концу original
+        edits = compute_edits("конец", "конец текста")
+        assert edits and all(e.original == "" for e in edits)
+        assert apply_edits("конец", edits) == "конец текста"
+
+        # удаление хвоста
+        edits2 = compute_edits("конец текста", "конец")
+        assert edits2 and all(e.replacement == "" for e in edits2)
+        assert apply_edits("конец текста", edits2) == "конец"
+
+    def test_apply_edits_skips_rejected(self) -> None:
+        from pswitcher.core.textops import EditSpan, apply_edits
+
+        result = apply_edits(
+            "abcd",
+            [
+                EditSpan(0, 2, "ab", "AB", accepted=True),
+                EditSpan(2, 4, "cd", "CD", accepted=False),
+            ],
+        )
+        assert result == "ABcd"
+
+
+class TestVkMapGaps:
+    def test_unknown_vk_none(self) -> None:
+        from pswitcher.core.vk_map import vk_to_char
+
+        # VK вне таблиц (OEM 102 в en/ru нет) — None
+        assert vk_to_char(0xE4, "en") is None
+        assert vk_to_char(0xE4, "ru") is None
+
+    def test_upper_digit(self) -> None:
+        from pswitcher.core.vk_map import vk_to_char
+
+        # цифра: без Shift — цифра; upper в en-таблице нет пары для цифры
+        assert vk_to_char(0x30, "en") == "0"

@@ -70,3 +70,50 @@ class TestAutoReplace:
         r = ar.evaluate(vks, "en", uppers=uppers)
         assert r.action == "convert"
         assert r.replacement == "Привет"
+
+
+class TestStuckCapsEdges:
+    def test_short_words_not_stuck(self) -> None:
+        assert not _looks_like_stuck_caps("П")
+        assert not _looks_like_stuck_caps("Я1")  # одна буква
+
+    def test_non_alpha_kept_in_fix(self) -> None:
+        # цифры и знаки не меняются, буквы приводятся к «Первая заглавная»
+        assert _fix_stuck_case("пР1веТ9") == "Пр1вет9"
+
+
+class TestApplyCaseFromSource:
+    def test_empty_source_or_target(self) -> None:
+        from pswitcher.core.autoreplace import apply_case_from_source
+
+        assert apply_case_from_source("", "привет") == "привет"
+        assert apply_case_from_source("Привет", "") == ""
+
+    def test_mixed_pattern(self) -> None:
+        from pswitcher.core.autoreplace import apply_case_from_source
+
+        # иНВЕРТИРОВАННЫЙ шаблон: регистр по позициям source
+        assert apply_case_from_source("пРивет", "пока") == "пОка"
+        # «Первая заглавная» — короткий путь
+        assert apply_case_from_source("Привет", "ПОКА") == "Пока"
+
+
+class TestAutoReplaceEvaluate:
+    def test_fix_case_action(self) -> None:
+        # «ПРивет» — залипший Caps: фиксируется без смены раскладки
+        ar = AutoReplace(_detector())
+        vks = [ord(c) for c in "GHBDTN"]
+        uppers = [True, True, False, False, False, False]
+        r = ar.evaluate(vks, "ru", uppers=uppers)
+        assert r.action == "fix_case"
+        assert r.replacement == "Привет"
+        assert r.target_lang is None
+
+    def test_empty_vks_none(self) -> None:
+        ar = AutoReplace(_detector())
+        assert ar.evaluate([], "en").action == "none"
+
+    def test_word_shorter_than_min_kept(self) -> None:
+        ar = AutoReplace(_detector())
+        r = ar.evaluate([ord("A")], "en")
+        assert r.action == "none"
