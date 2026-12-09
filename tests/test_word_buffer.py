@@ -2,9 +2,13 @@
 
 from pswitcher.win.keyboard_hook import (
     VK_BACK,
+    VK_LCONTROL,
     VK_LEFT,
+    VK_LMENU,
+    VK_RETURN,
     VK_SHIFT,
     VK_SPACE,
+    KeyboardHook,
     WordBuffer,
 )
 
@@ -60,3 +64,63 @@ class TestWordBuffer:
         assert buf.vks == [0x41]
         word = buf.on_breaker()
         assert word == [0x41]
+
+
+class TestFeedBuffer:
+    """KeyboardHook._feed_buffer: Ctrl/Alt-сочетания — команды, не слова."""
+
+    def _hook(self) -> KeyboardHook:
+        return KeyboardHook()
+
+    def test_plain_typing_fills_buffer(self) -> None:
+        hook = self._hook()
+        for vk in (0x47, 0x48, 0x42):  # G H B
+            assert hook._feed_buffer("down", vk) is None
+        assert hook.buffer.vks == [0x47, 0x48, 0x42]
+
+    def test_breaker_returns_word(self) -> None:
+        hook = self._hook()
+        hook._feed_buffer("down", 0x41)
+        assert hook._feed_buffer("down", VK_SPACE) == [0x41]
+        assert hook.buffer.length == 0
+
+    def test_ctrl_letter_clears_buffer(self) -> None:
+        """Ctrl+C посреди слова — команда: слово сбрасывается."""
+        hook = self._hook()
+        hook._feed_buffer("down", 0x41)
+        hook._feed_buffer("down", 0x42)
+        hook._feed_buffer("down", VK_LCONTROL)
+        assert hook._feed_buffer("down", ord("C")) is None
+        assert hook.buffer.length == 0
+        hook._feed_buffer("up", VK_LCONTROL)
+
+    def test_ctrl_alt_hotkey_clears_buffer(self) -> None:
+        """Ctrl+Alt+L: буква L в буфер не попадает."""
+        hook = self._hook()
+        hook._feed_buffer("down", 0x41)
+        hook._feed_buffer("down", VK_LCONTROL)
+        hook._feed_buffer("down", VK_LMENU)
+        assert hook._feed_buffer("down", ord("L")) is None
+        assert hook.buffer.length == 0
+        hook._feed_buffer("up", VK_LCONTROL)
+        hook._feed_buffer("up", VK_LMENU)
+
+    def test_shift_typing_kept(self) -> None:
+        """Shift+буква — заглавная буква слова, не команда."""
+        hook = self._hook()
+        hook._feed_buffer("down", VK_SHIFT)
+        assert hook._feed_buffer("down", 0x41) is None
+        assert hook.buffer.vks == [0x41]
+        hook._feed_buffer("up", VK_SHIFT)
+
+    def test_modifiers_released(self) -> None:
+        hook = self._hook()
+        hook._feed_buffer("down", VK_LCONTROL)
+        hook._feed_buffer("up", VK_LCONTROL)
+        hook._feed_buffer("down", 0x41)
+        assert hook.buffer.vks == [0x41]
+
+    def test_up_events_do_not_fill(self) -> None:
+        hook = self._hook()
+        assert hook._feed_buffer("up", VK_RETURN) is None
+        assert hook.buffer.length == 0

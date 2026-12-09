@@ -38,11 +38,19 @@ def main() -> int:
         return 1
 
     from pswitcher.core.settings import Settings
+    from pswitcher.core.spellcheck import make_spellchecker
     from pswitcher.runtime import Runtime, default_settings_path
 
     settings_path = default_settings_path()
     settings = Settings.load(settings_path)
-    runtime = Runtime(settings, settings_path=settings_path)
+    spellchecker = make_spellchecker(
+        settings.spellcheck.service,
+        languagetool_url=settings.spellcheck.languagetool_url,
+        disable_style=settings.spellcheck.languagetool_disable_style,
+    )
+    runtime = Runtime(
+        settings, settings_path=settings_path, spellchecker=spellchecker
+    )
     try:
         runtime.start()
     except RuntimeError as exc:

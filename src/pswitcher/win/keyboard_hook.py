@@ -208,6 +208,19 @@ def get_foreground_layout_lang() -> Literal["en", "ru"] | None:
     return None
 
 
+# модификаторы, с которыми клавиша — команда (Ctrl+C, Ctrl+Alt+L), а не буква слова
+_CTRL_ALT_MODS: frozenset[int] = frozenset(
+    {
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+    }
+)
+
+
 class KeyboardHook:
     """WH_KEYBOARD_LL в отдельном потоке + WordBuffer.
 
@@ -234,6 +247,7 @@ class KeyboardHook:
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._lock = threading.Lock()
+        self._mods_down: set[int] = set()
 
     @property
     def buffer(self) -> WordBuffer:
@@ -343,13 +357,7 @@ class KeyboardHook:
             except Exception:
                 pass
 
-        word_vks: list[int] | None = None
-        if kind == "down":
-            with self._lock:
-                if event.vk in _WORD_BREAKERS:
-                    word_vks = self._buffer.on_breaker() or None
-                else:
-                    self._buffer.push(event.vk)
+        word_vks = self._feed_buffer(kind, event.vk)
 
         if self._on_event is not None:
             # не блокируем цепочку хуков дольше hung_timeout
@@ -364,3 +372,26 @@ class KeyboardHook:
                         elapsed_ms,
                         self._hung_timeout_ms,
                     )
+
+    def _feed_buffer(self, kind: EventKind, vk: int) -> list[int] | None:
+        """Провести событие через буфер слова; вернуть слово по разделителю.
+
+        Выделено из _handle: логика платформонезависима и покрыта тестами.
+        Ctrl/Alt-сочетания (Ctrl+C, Ctrl+Alt+L) — команды: буфер сбрасывается,
+        символ в слово не попадает. Shift не мешает набору (заглавные).
+        """
+        word_vks: list[int] | None = None
+        if kind == "down":
+            with self._lock:
+                if vk in _MODIFIERS:
+                    self._mods_down.add(vk)
+                elif vk in _WORD_BREAKERS:
+                    word_vks = self._buffer.on_breaker() or None
+                elif self._mods_down & _CTRL_ALT_MODS:
+                    self._buffer.clear()
+                else:
+                    self._buffer.push(vk)
+        else:
+            with self._lock:
+                self._mods_down.discard(vk)
+        return word_vks

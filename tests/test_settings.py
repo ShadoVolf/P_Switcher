@@ -22,6 +22,7 @@ class TestDefaults:
             "convert_selection": Hotkey.parse("Shift+Pause"),
             "switch_layout": Hotkey.parse("RControl"),
             "toggle_autoreplace": Hotkey.parse("Ctrl+Alt+Insert"),
+            "check_spelling": Hotkey.parse("Ctrl+Alt+L"),
         }
         assert hotkey_conflicts(s) == {}
 

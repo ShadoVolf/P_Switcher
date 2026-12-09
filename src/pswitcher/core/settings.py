@@ -27,6 +27,7 @@ class HotkeySettings:
     convert_selection: str | None = "Shift+Pause"
     switch_layout: str | None = "RControl"
     toggle_autoreplace: str | None = "Ctrl+Alt+Insert"
+    check_spelling: str | None = "Ctrl+Alt+L"
 
     def specs(self) -> dict[str, str | None]:
         return {
@@ -34,6 +35,7 @@ class HotkeySettings:
             "convert_selection": self.convert_selection,
             "switch_layout": self.switch_layout,
             "toggle_autoreplace": self.toggle_autoreplace,
+            "check_spelling": self.check_spelling,
         }
 
     def parse(self) -> dict[str, Hotkey]:
@@ -62,6 +64,20 @@ class HotkeySettings:
 
 
 @dataclasses.dataclass
+class SpellcheckSettings:
+    """Настройки онлайн-проверки орфографии."""
+
+    #: сервис: LanguageTool или Яндекс Спеллер
+    service: str = "yandex"
+    #: базовый URL LanguageTool (свой сервер)
+    languagetool_url: str = "https://api.languagetool.org"
+    #: отключать стилистические правила LanguageTool
+    languagetool_disable_style: bool = True
+    #: язык: auto — по буквам, иначе ru/en
+    language: str = "auto"
+
+
+@dataclasses.dataclass
 class Settings:
     """Настройки P_Switcher (разделы добавляются по этапам плана)."""
 
@@ -74,6 +90,7 @@ class Settings:
     )
     #: слова-исключения: детектор их не переключает
     excluded_words: list[str] = dataclasses.field(default_factory=list)
+    spellcheck: SpellcheckSettings = dataclasses.field(default_factory=SpellcheckSettings)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +99,7 @@ class Settings:
             "hotkeys": dataclasses.asdict(self.hotkeys),
             "excluded_apps": list(self.excluded_apps),
             "excluded_words": list(self.excluded_words),
+            "spellcheck": dataclasses.asdict(self.spellcheck),
         }
 
     @classmethod
@@ -100,6 +118,12 @@ class Settings:
                     if hasattr(hk, k):
                         setattr(hk, k, v)
                 settings.hotkeys = hk
+            elif field.name == "spellcheck" and isinstance(value, dict):
+                sc = SpellcheckSettings()
+                for k, v in value.items():
+                    if hasattr(sc, k) and isinstance(v, type(getattr(sc, k))):
+                        setattr(sc, k, v)
+                settings.spellcheck = sc
             elif field.name in ("excluded_apps", "excluded_words") and isinstance(value, list):
                 setattr(settings, field.name, [str(v) for v in value])
             elif isinstance(value, type(getattr(settings, field.name))):

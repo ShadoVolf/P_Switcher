@@ -27,6 +27,7 @@ from pswitcher.core.hotkeys import (
 )
 from pswitcher.core.layout import Language
 from pswitcher.core.settings import Settings
+from pswitcher.core.spellcheck import SpellChecker, SpellcheckError, detect_language
 from pswitcher.core.textops import layout_convert_auto
 from pswitcher.core.vk_map import vks_to_word
 from pswitcher.win.keyboard_hook import KeyboardHook
@@ -114,6 +115,7 @@ class Runtime:
         *,
         ports: RuntimePorts | None = None,
         settings_path: Path | None = None,
+        spellchecker: SpellChecker | None = None,
     ) -> None:
         self.settings = settings if settings is not None else Settings()
         self.settings_path = settings_path
@@ -123,6 +125,7 @@ class Runtime:
         self._detector: Detector | None = None
         self._autoreplace: AutoReplace | None = None
         self._exclusions: Exclusions | None = None
+        self._spellchecker = spellchecker
         self._rebuild_core()
         #: последнее слово (VK) и признак «завершено пробелом»
         self._last_word_vks: list[int] | None = None
@@ -256,6 +259,8 @@ class Runtime:
             self.convert_selection()
         elif action == "switch_layout":
             self.switch_layout()
+        elif action == "check_spelling":
+            self.check_spelling_online()
         else:
             logger.warning("неизвестное действие хоткея: %s", action)
 
@@ -315,6 +320,43 @@ class Runtime:
             return
         target: Language = "ru" if current == "en" else "en"
         self._ports.switch_layout(target)
+
+    def check_spelling_online(self) -> None:
+        """Ctrl+Alt+L: онлайн-проверка выделенного текста.
+
+        Первая подсказка каждого замечания применяется автоматически,
+        межалфавитные замены сервис отфильтровал ранее. Запрос уходит
+        только по горячей клавише.
+        """
+        if self._spellchecker is None:
+            logger.debug("check_spelling: сервис проверки не настроен")
+            return
+        try:
+            text = self._ports.copy_selection()
+        except RuntimeError:
+            logger.debug("check_spelling: платформа не поддерживается")
+            return
+        if not text:
+            logger.debug("check_spelling: выделения нет")
+            return
+        lang = self._spell_language(text)
+        try:
+            result = self._spellchecker.check(text, lang)
+        except SpellcheckError as exc:
+            logger.warning("онлайн-проверка не удалась: %s", exc)
+            return
+        corrected = result.corrected_text()
+        if corrected == text:
+            logger.debug("онлайн-проверка: ошибок не найдено")
+            return
+        self._ports.paste_text(corrected)
+
+    def _spell_language(self, text: str) -> Language:
+        """Язык проверки: из настроек или по буквам."""
+        configured = self.settings.spellcheck.language
+        if configured in ("ru", "en"):
+            return configured  # type: ignore[return-value]
+        return detect_language(text)
 
     # --- запуск хука ---
 
