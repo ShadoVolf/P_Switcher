@@ -38,11 +38,13 @@ p-switcher
 
 ## Сборка exe
 
-Через PyInstaller (workflow релиза добавляется в плане, пункт 21):
+При пуше тега `v*` запускается [workflow релиза](.github/workflows/release.yml):
+тесты на Windows → PyInstaller (один exe, `--noconsole`) → GitHub Release
+с архивом. Локально то же самое:
 
 ```powershell
-pip install -e ".[dev]" pyinstaller
-pyinstaller --onefile --noconsole --name P_Switcher src/pswitcher/app.py
+pip install -e . pyinstaller
+pyinstaller --onefile --noconsole --clean --name P_Switcher --collect-data pswitcher src/pswitcher/app.py
 ```
 
 ## Структура

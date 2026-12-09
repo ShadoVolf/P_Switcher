@@ -1,0 +1,63 @@
+name: Release
+
+# Релиз: пуш тега v* -> тесты на Windows -> PyInstaller (один exe) -> GitHub Release.
+# CI (ci.yml) дополнительно гоняет lint+тесты на каждый push.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Ruff
+        run: ruff check .
+      - name: Mypy
+        run: mypy
+      - name: Pytest
+        run: pytest --cov=pswitcher.core --cov-fail-under=95 --cov-report=term-missing
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install -e . pyinstaller
+      - name: Build exe
+        run: >
+          pyinstaller --onefile --noconsole --clean --name P_Switcher
+          --collect-data pswitcher src/pswitcher/app.py
+      - name: Smoke check
+        run: Get-Item dist/P_Switcher.exe | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: P_Switcher-${{ github.ref_name }}
+          path: dist/P_Switcher.exe
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: P_Switcher-${{ github.ref_name }}
+          path: dist
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/P_Switcher.exe
+          generate_release_notes: true
