@@ -479,3 +479,68 @@ class TestConfirmationFlow:
         runtime.set_ui_busy(False)
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
         assert fake.replacements == [(7, "привет ")]
+
+
+
+class TestTemplatesAndClipboardWindow:
+    """Шаблоны с хоткеями и окно буфера обмена (Ctrl+`)."""
+
+    def _settings_with_template(self, hotkey: str | None = None) -> Settings:
+        from pswitcher.core.settings import TemplateEntry
+
+        s = Settings()
+        s.autoreplace_enabled = False
+        s.templates = [TemplateEntry(name="Дежурство", body="Смена {date}", hotkey=hotkey)]
+        return s
+
+    def test_template_hotkey_fires_insert(self) -> None:
+        fake = FakePorts()
+        runtime = Runtime(self._settings_with_template("Ctrl+Alt+D"), ports=fake.to_ports())
+        runtime.handle_event("down", KEY_NAMES["lctrl"])
+        runtime.handle_event("down", KEY_NAMES["lalt"])
+        runtime.handle_event("down", ord("D"))
+        # шаблон вставлен одной строкой (подстановки — в insert_template)
+        assert fake.pasted and fake.pasted[0].startswith("Смена ")
+        runtime.handle_event("up", KEY_NAMES["lctrl"])
+        runtime.handle_event("up", KEY_NAMES["lalt"])
+
+    def test_template_without_hotkey_not_in_matcher(self) -> None:
+        fake = FakePorts()
+        runtime = Runtime(self._settings_with_template(None), ports=fake.to_ports())
+        runtime.handle_event("down", ord("D"))
+        assert fake.pasted == []
+
+    def test_insert_template_renders_and_pastes(self) -> None:
+        fake = FakePorts()
+        runtime = Runtime(self._settings_with_template(), ports=fake.to_ports())
+        runtime.insert_template("Дежурство")
+        assert fake.pasted and fake.pasted[0].startswith("Смена ")
+        # плейсхолдер подставлен, фигурные скобки не остались
+        assert "{" not in fake.pasted[0]
+
+    def test_insert_template_unknown_name_noop(self) -> None:
+        fake = FakePorts()
+        runtime = Runtime(self._settings_with_template(), ports=fake.to_ports())
+        runtime.insert_template("НетТакого")
+        assert fake.pasted == []
+
+    def test_clipboard_window_action_calls_port(self) -> None:
+        opened: list[bool] = []
+        ports = FakePorts()
+        runtime_ports = dataclasses.replace(
+            ports.to_ports(), show_clipboard=lambda: opened.append(True)
+        )
+        settings = Settings()
+        settings.autoreplace_enabled = False
+        runtime = Runtime(settings, ports=runtime_ports)
+        runtime.handle_event("down", KEY_NAMES["lctrl"])
+        runtime.handle_event("down", KEY_NAMES["`"])
+        runtime.handle_event("up", KEY_NAMES["lctrl"])
+        assert opened == [True]
+
+    def test_ctrl_backquote_parses_to_vk(self) -> None:
+        from pswitcher.core.hotkeys import Hotkey
+
+        hk = Hotkey.parse("Ctrl+`")
+        assert hk.vk == 0xC0
+        assert hk.to_spec() == "Ctrl+`"

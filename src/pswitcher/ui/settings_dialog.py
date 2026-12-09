@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QTabWidget,
@@ -47,6 +48,7 @@ from pswitcher.core.settings import (
     Settings,
     SpellcheckSettings,
 )
+from pswitcher.core.templates import TemplateEntry
 from pswitcher.runtime import Runtime
 
 #: подписи действий хоткеев (порядок = порядок в интерфейсе)
@@ -58,6 +60,7 @@ ACTION_LABELS: dict[str, str] = {
     "check_typos": "Проверка опечаток (офлайн)",
     "check_spelling": "Проверка орфографии онлайн",
     "ai_correct": "AI-коррекция",
+    "clipboard_window": "Буфер обмена и шаблоны",
 }
 
 #: подписи провайдеров AI
@@ -145,6 +148,10 @@ class SettingsDialog(QDialog):
             _clone_profile(p) for p in self._settings.ai.profiles
         ]
         self._active_profile = self._settings.ai.active_profile
+        # рабочая копия шаблонов
+        self._templates: list[TemplateEntry] = [
+            TemplateEntry(t.name, t.body, t.hotkey) for t in self._settings.templates
+        ]
         # новый ключ, введённый в поле (None — оставить сохранённый)
         self._new_api_key: str | None = None
 
@@ -159,6 +166,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_spellcheck_tab(), "Онлайн-проверка")
         tabs.addTab(self._build_ai_tab(), "AI-подключения")
         tabs.addTab(self._build_exclusions_tab(), "Исключения")
+        tabs.addTab(self._build_templates_tab(), "Шаблоны")
         tabs.addTab(self._build_dicts_tab(), "Словари")
 
         buttons = QDialogButtonBox(
@@ -323,6 +331,89 @@ class SettingsDialog(QDialog):
         layout.addWidget(apps)
         self._apps_editor = apps
         return tab
+
+    def _build_templates_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QHBoxLayout(tab)
+        left = QVBoxLayout()
+        self._template_list = QListWidget()
+        self._template_list.currentRowChanged.connect(self._on_template_selected)
+        left.addWidget(self._template_list)
+        row = QHBoxLayout()
+        add = QPushButton("Добавить")
+        add.clicked.connect(self._add_template)
+        row.addWidget(add)
+        remove = QPushButton("Удалить")
+        remove.clicked.connect(self._remove_template)
+        row.addWidget(remove)
+        left.addLayout(row)
+        layout.addLayout(left)
+
+        form = QFormLayout()
+        self._template_name_edit = QLineEdit()
+        form.addRow("Имя:", self._template_name_edit)
+        self._template_body_edit = QPlainTextEdit()
+        self._template_body_edit.setPlaceholderText(
+            "Текст; подстановки: {date}, {time}, {datetime}"
+        )
+        form.addRow("Текст:", self._template_body_edit)
+        self._template_hotkey_edit = QLineEdit()
+        self._template_hotkey_edit.setPlaceholderText(
+            "Например: Ctrl+Alt+D; пусто — без хоткея"
+        )
+        form.addRow("Хоткей:", self._template_hotkey_edit)
+        layout.addLayout(form)
+
+        self._reload_template_list()
+        return tab
+
+    def _reload_template_list(self) -> None:
+        self._template_list.blockSignals(True)
+        self._template_list.clear()
+        for template in self._templates:
+            hotkey = f" [{template.hotkey}]" if template.hotkey else ""
+            self._template_list.addItem(template.name + hotkey)
+        self._template_list.blockSignals(False)
+        if self._templates:
+            self._template_list.setCurrentRow(0)
+            self._load_template(self._templates[0])
+
+    def _on_template_selected(self, row: int) -> None:
+        if 0 <= row < len(self._templates):
+            self._load_template(self._templates[row])
+
+    def _load_template(self, template: TemplateEntry) -> None:
+        self._template_name_edit.setText(template.name)
+        self._template_body_edit.setPlainText(template.body)
+        self._template_hotkey_edit.setText(template.hotkey or "")
+
+    def _stash_current_template(self) -> None:
+        """Записать правки полей в текущий выбранный шаблон."""
+        row = self._template_list.currentRow()
+        if not (0 <= row < len(self._templates)):
+            return
+        template = self._templates[row]
+        template.name = self._template_name_edit.text().strip() or template.name
+        template.body = self._template_body_edit.toPlainText()
+        hotkey = self._template_hotkey_edit.text().strip()
+        template.hotkey = hotkey or None
+
+    def _add_template(self) -> None:
+        self._stash_current_template()
+        base = "Новый шаблон"
+        name = base
+        index = 2
+        while any(t.name == name for t in self._templates):
+            name = f"{base} {index}"
+            index += 1
+        self._templates.append(TemplateEntry(name=name, body=""))
+        self._reload_template_list()
+
+    def _remove_template(self) -> None:
+        row = self._template_list.currentRow()
+        if 0 <= row < len(self._templates):
+            del self._templates[row]
+            self._reload_template_list()
 
     def _build_dicts_tab(self) -> QWidget:
         tab = QWidget()
@@ -505,15 +596,6 @@ class SettingsDialog(QDialog):
                     f"\n{exc}",
                 )
                 return None
-        conflicts = find_conflicts(hotkeys.parse())
-        if conflicts:
-            detail = "\n".join(f"«{spec}»: {', '.join(acts)}" for spec, acts in conflicts.items())
-            QMessageBox.warning(
-                self,
-                "Горячие клавиши",
-                "Конфликт сочетаний (одинаковые у разных действий):\n" + detail,
-            )
-            return None
 
         sc = SpellcheckSettings(
             service=self._service_combo.currentData() or "yandex",
@@ -527,12 +609,40 @@ class SettingsDialog(QDialog):
             active_profile=self._active_profile,
             max_edits_warning=self._settings.ai.max_edits_warning,
         )
+        # шаблоны: валидация хоткеев и общий конфликт-чек с действиями
+        self._stash_current_template()
+        templates = [
+            TemplateEntry(t.name, t.body, t.hotkey) for t in self._templates
+        ]
+        combined = hotkeys.parse()
+        for template in templates:
+            if not template.hotkey:
+                continue
+            try:
+                combined[f"template:{template.name}"] = Hotkey.parse(template.hotkey)
+            except HotkeyError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Шаблоны",
+                    f"Невалидный хоткей шаблона «{template.name}»:\n{exc}",
+                )
+                return None
+        conflicts = find_conflicts(combined)
+        if conflicts:
+            detail = "\n".join(f"«{spec}»: {', '.join(acts)}" for spec, acts in conflicts.items())
+            QMessageBox.warning(
+                self,
+                "Горячие клавиши",
+                "Конфликт сочетаний (одинаковые у разных действий):\n" + detail,
+            )
+            return None
         new = Settings()
         new.autoreplace_enabled = self._enabled_check.isChecked()
         new.min_word_len = self._min_len_spin.value()
         new.hotkeys = hotkeys
         new.spellcheck = sc
         new.ai = ai
+        new.templates = templates
         new.excluded_apps = self._apps_editor.items()
         new.excluded_words = self._words_editor.items()
         new.dict_dir = self._dict_dir_edit.text().strip()

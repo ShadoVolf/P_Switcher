@@ -28,6 +28,8 @@ from pswitcher.core.hotkeys import (
     KEY_NAMES,
     VK_PAUSE,
     VK_SPACE,
+    Hotkey,
+    HotkeyError,
     HotkeyMatcher,
     SelectionToggler,
 )
@@ -35,6 +37,12 @@ from pswitcher.core.layout import Language
 from pswitcher.core.settings import Settings
 from pswitcher.core.spellcheck import SpellChecker, SpellcheckError, detect_language
 from pswitcher.core.spelling import OfflineTypoCorrector, SpellingConfig
+from pswitcher.core.templates import (
+    TemplateEntry,
+    parse_template_action,
+    render_template_body,
+    template_action,
+)
 from pswitcher.core.textops import EditSpan, layout_convert_auto
 from pswitcher.core.vk_map import vks_to_word
 from pswitcher.win.keyboard_hook import KeyboardHook
@@ -63,6 +71,8 @@ class RuntimePorts:
     #: показать окно подтверждения правок (асинхронно, из любого потока):
     #: (исходный текст, правки EditSpan, признак «слишком много правок»)
     show_confirmation: Callable[[str, list[EditSpan], bool], None] | None = None
+    #: открыть окно буфера обмена и шаблонов (асинхронно, из потока хука)
+    show_clipboard: Callable[[], None] | None = None
 
 
 def get_foreground_layout_process() -> Callable[[], str | None]:
@@ -182,6 +192,8 @@ class Runtime:
             lang: load_bundled_frequencies(lang) for lang in ("en", "ru")
         }
         merge_user_frequencies(freq, self.settings.dict_dir)
+        # хоткеи шаблонов живут в матчере рядом с обычными действиями
+        self._matcher.set_hotkeys(self._matcher_hotkeys())
         config = DetectorConfig(
             min_word_len=self.settings.min_word_len,
             excluded_words=frozenset(self.settings.excluded_words),
@@ -199,6 +211,25 @@ class Runtime:
         )
         if not self._ai_corrector_external:
             self._ai_corrector = self._make_ai_corrector()
+
+    def _matcher_hotkeys(self) -> dict[str, Hotkey]:
+        """Хоткеи действий + хоткеи шаблонов (template:Имя -> Hotkey)."""
+        combined = self.settings.hotkeys.parse()
+        for template in self.settings.templates:
+            if not template.hotkey:
+                continue
+            try:
+                combined[template_action(template.name)] = Hotkey.parse(
+                    template.hotkey
+                )
+            except HotkeyError as exc:
+                logger.warning(
+                    "невалидный хоткей шаблона %r (%s): %s",
+                    template.name,
+                    template.hotkey,
+                    exc,
+                )
+        return combined
 
     def _make_ai_corrector(self) -> AICorrector | None:
         """Корректор активного AI-профиля из настроек (или None)."""
@@ -229,7 +260,7 @@ class Runtime:
     def apply_settings(self, settings: Settings) -> None:
         """Применить новые настройки без перезапуска (с сохранением на диск)."""
         self.settings = settings
-        self._matcher.set_hotkeys(settings.hotkeys.parse())
+        self._matcher.set_hotkeys(self._matcher_hotkeys())
         self._rebuild_core()
         self._save_settings()
 
@@ -253,10 +284,38 @@ class Runtime:
         """UI занят (модальное окно открыто): подавить автозамену и хоткеи."""
         self._ui_busy = busy
 
-    def paste_confirmed(self, text: str) -> None:
-        """Вставить подтверждённый текст в приложение (из окна подтверждения)."""
+    def set_clipboard_window(
+        self, callback: Callable[[], None] | None
+    ) -> None:
+        """Подключить окно буфера обмена/шаблонов (вызывается из потока хука)."""
+        self._ports = dataclasses.replace(self._ports, show_clipboard=callback)
+
+    def paste_text(self, text: str) -> None:
+        """Вставить текст в активное окно (Ctrl+V через порт)."""
         if text:
             self._ports.paste_text(text)
+
+    def paste_confirmed(self, text: str) -> None:
+        """Вставить подтверждённый текст в приложение (из окна подтверждения)."""
+        self.paste_text(text)
+
+    def insert_template(self, name: str) -> None:
+        """Вставить шаблон с подстановками {date}/{time}/{datetime}."""
+        template = self._template_by_name(name)
+        if template is None:
+            logger.warning("шаблон не найден: %r", name)
+            return
+        rendered = render_template_body(template.body)
+        if not rendered:
+            logger.debug("insert_template: пустой шаблон %r", name)
+            return
+        self.paste_text(rendered)
+
+    def _template_by_name(self, name: str) -> TemplateEntry | None:
+        for template in self.settings.templates:
+            if template.name == name:
+                return template
+        return None
 
     def current_layout(self) -> Language | None:
         """Раскладка активного окна (None — не определена)."""
@@ -375,6 +434,10 @@ class Runtime:
         logger.info("активен AI-профиль: %s", name)
 
     def _fire_action(self, action: str) -> None:
+        template_name = parse_template_action(action)
+        if template_name is not None:
+            self.insert_template(template_name)
+            return
         if action == "toggle_autoreplace":
             self.toggle_autoreplace()
         elif action == "convert_last_word":
@@ -389,6 +452,9 @@ class Runtime:
             self.check_typos_offline()
         elif action == "ai_correct":
             self.ai_correct()
+        elif action == "clipboard_window":
+            if self._ports.show_clipboard is not None:
+                self._ports.show_clipboard()
         else:
             logger.warning("неизвестное действие хоткея: %s", action)
 

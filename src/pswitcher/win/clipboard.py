@@ -1,7 +1,7 @@
 """Буфер обмена Windows: чтение/запись текста, снимок/восстановление, история.
 
-Текст — CF_UNICODETEXT через ctypes. Изображения в истории пока как заглушка
-(метаданные), полная поддержка CF_DIB — на следующем UI-этапе.
+Текст — CF_UNICODETEXT, изображения — CF_DIB (сырые байты; для показа в UI
+они оборачиваются в BMP-заголовок через dib_to_bmp_bytes).
 
 Исключения менеджеров паролей: по имени процесса foreground-окна
 и по маркеру ExcludeClipboardContentFromMonitorProcessing.
@@ -12,10 +12,10 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import logging
+import struct
 import sys
 import threading
 import time
-from collections import deque
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -64,10 +64,12 @@ class ClipboardSnapshot:
 class HistoryEntry:
     kind: ClipKind
     text: str | None = None
-    #: сырые байты изображения (опционально; пока не заполняем)
+    #: сырые байты DIB (CF_DIB) для kind == "image"
     image_bytes: bytes | None = None
     source_process: str | None = None
     timestamp: float = dataclasses.field(default_factory=time.time)
+    #: закреплённые записи не вытесняются из истории и не удаляются при clear
+    pinned: bool = False
 
     def preview(self, max_len: int = 80) -> str:
         if self.kind == "text" and self.text is not None:
@@ -76,8 +78,43 @@ class HistoryEntry:
                 return t[: max_len - 1] + "…"
             return t
         if self.kind == "image":
+            size = dib_dimensions(self.image_bytes or b"")
+            if size is not None:
+                return f"[изображение {size[0]}×{size[1]}]"
             return "[изображение]"
         return "[пусто]"
+
+
+def dib_dimensions(dib: bytes) -> tuple[int, int] | None:
+    """(ширина, высота) из BITMAPINFOHEADER; None — байты не похожи на DIB."""
+    if len(dib) < 12:
+        return None
+    try:
+        width, height = struct.unpack_from("<ii", dib, 4)
+    except struct.error:
+        return None
+    if width <= 0 or height == 0:
+        return None
+    return width, abs(height)
+
+
+def dib_to_bmp_bytes(dib: bytes) -> bytes | None:
+    """Обернуть DIB в BITMAPFILEHEADER (14 байт) — получается корректный BMP.
+
+    QImage/QPixmap читают файлы BMP, но не сырой DIB из буфера обмена.
+    """
+    if len(dib) < 12:
+        return None
+    try:
+        header_size = struct.unpack_from("<I", dib, 0)[0]
+    except struct.error:
+        return None
+    if header_size < 12 or header_size > len(dib):
+        return None
+    file_header = struct.pack(
+        "<2sIHHI", b"BM", 14 + len(dib), 0, 0, 14 + header_size
+    )
+    return file_header + dib
 
 
 if sys.platform == "win32":
@@ -179,6 +216,33 @@ def get_text() -> str | None:
         _user32.CloseClipboard()
 
 
+def get_dib() -> bytes | None:
+    """Прочитать изображение из буфера (CF_DIB, сырые байты) или None."""
+    _require_win32()
+    assert _user32 is not None and _kernel32 is not None
+    if not _user32.IsClipboardFormatAvailable(CF_DIB):
+        return None
+    if not _open_clipboard():
+        logger.warning("OpenClipboard failed (get_dib)")
+        return None
+    try:
+        handle = _user32.GetClipboardData(CF_DIB)
+        if not handle:
+            return None
+        ptr = _kernel32.GlobalLock(handle)
+        if not ptr:
+            return None
+        try:
+            size = _kernel32.GlobalSize(handle)
+            if not size:
+                return None
+            return ctypes.string_at(ptr, size)
+        finally:
+            _kernel32.GlobalUnlock(handle)
+    finally:
+        _user32.CloseClipboard()
+
+
 def set_text(text: str) -> bool:
     """Записать Unicode-текст в буфер (очищает прежнее содержимое)."""
     _require_win32()
@@ -203,6 +267,34 @@ def set_text(text: str) -> bool:
             _kernel32.GlobalFree(hmem)
             return False
         # система владеет hmem после успешного SetClipboardData
+        return True
+    finally:
+        _user32.CloseClipboard()
+
+
+def set_dib(dib: bytes) -> bool:
+    """Записать изображение (CF_DIB) в буфер."""
+    _require_win32()
+    assert _user32 is not None and _kernel32 is not None
+    if not dib:
+        return False
+    if not _open_clipboard():
+        logger.warning("OpenClipboard failed (set_dib)")
+        return False
+    try:
+        _user32.EmptyClipboard()
+        hmem = _kernel32.GlobalAlloc(GMEM_MOVEABLE, len(dib))
+        if not hmem:
+            return False
+        ptr = _kernel32.GlobalLock(hmem)
+        if not ptr:
+            _kernel32.GlobalFree(hmem)
+            return False
+        ctypes.memmove(ptr, dib, len(dib))
+        _kernel32.GlobalUnlock(hmem)
+        if not _user32.SetClipboardData(CF_DIB, hmem):
+            _kernel32.GlobalFree(hmem)
+            return False
         return True
     finally:
         _user32.CloseClipboard()
@@ -287,7 +379,11 @@ def is_password_manager_foreground(
 
 
 class ClipboardHistory:
-    """Кольцевая история копирований (текст; image — заглушка)."""
+    """История копирований: текст и изображения, поиск в UI, закрепление.
+
+    Закреплённые записи не вытесняются при переполнении и не удаляются
+    при clear() — только явным delete/toggle_pin.
+    """
 
     def __init__(
         self,
@@ -299,12 +395,13 @@ class ClipboardHistory:
         self.max_entries = max_entries
         self.exclude_password_managers = exclude_password_managers
         self.extra_excludes = list(extra_excludes or [])
-        self._entries: deque[HistoryEntry] = deque(maxlen=max_entries)
+        self._entries: list[HistoryEntry] = []
         self._lock = threading.Lock()
         self._last_text: str | None = None
+        self._last_image: bytes | None = None
 
     def record_current(self) -> HistoryEntry | None:
-        """Прочитать буфер и добавить в историю (с учётом исключений)."""
+        """Прочитать буфер (текст или изображение) и добавить в историю."""
         if self.exclude_password_managers and is_password_manager_foreground(
             self.extra_excludes
         ):
@@ -314,36 +411,110 @@ class ClipboardHistory:
             text = get_text()
         except RuntimeError:
             return None
-        if text is None:
+        if text is not None:
+            if text == self._last_text:
+                return None
+            entry = HistoryEntry(
+                kind="text",
+                text=text,
+                source_process=get_foreground_process_name(),
+            )
+            self.add_entry(entry)
+            return entry
+        try:
+            dib = get_dib()
+        except RuntimeError:
             return None
-        if text == self._last_text:
-            return None
-        entry = HistoryEntry(
-            kind="text",
-            text=text,
-            source_process=get_foreground_process_name(),
-        )
-        with self._lock:
-            self._entries.appendleft(entry)
-            self._last_text = text
-        return entry
+        if dib is not None and dib != self._last_image:
+            entry = HistoryEntry(
+                kind="image",
+                image_bytes=dib,
+                source_process=get_foreground_process_name(),
+            )
+            self.add_entry(entry)
+            return entry
+        return None
 
     def add_text(self, text: str, source: str | None = None) -> HistoryEntry:
         """Явно добавить текст (без проверки foreground)."""
         entry = HistoryEntry(kind="text", text=text, source_process=source)
-        with self._lock:
-            self._entries.appendleft(entry)
-            self._last_text = text
+        self.add_entry(entry)
         return entry
+
+    def add_entry(self, entry: HistoryEntry) -> HistoryEntry:
+        """Добавить запись: наверх списка, дубль — наверх, лимит с защитой pinned."""
+        with self._lock:
+            if entry.kind == "text":
+                self._last_text = entry.text
+            elif entry.kind == "image":
+                self._last_image = entry.image_bytes
+            # тот же текст/картинка уже в истории — поднять наверх
+            for existing in self._entries:
+                if self._same_content(existing, entry):
+                    self._entries.remove(existing)
+                    break
+            self._entries.insert(0, entry)
+            self._trim()
+        return entry
+
+    @staticmethod
+    def _same_content(a: HistoryEntry, b: HistoryEntry) -> bool:
+        if a.kind != b.kind:
+            return False
+        if a.kind == "text":
+            return a.text == b.text
+        if a.kind == "image":
+            return a.image_bytes == b.image_bytes
+        return False
+
+    def _trim(self) -> None:
+        """Урезать до max_entries, вытесняя только незакреплённые (с конца)."""
+        overflow = len(self._entries) - self.max_entries
+        if overflow <= 0:
+            return
+        for index in range(len(self._entries) - 1, -1, -1):
+            if overflow <= 0:
+                break
+            if self._entries[index].pinned:
+                continue
+            del self._entries[index]
+            overflow -= 1
+
+    def delete_entry(self, entry: HistoryEntry) -> bool:
+        """Удалить запись (в т.ч. закреплённую — явное действие)."""
+        with self._lock:
+            if entry in self._entries:
+                self._entries.remove(entry)
+                return True
+            return False
+
+    def toggle_pin(self, entry: HistoryEntry) -> bool:
+        """Переключить закрепление записи."""
+        entry.pinned = not entry.pinned
+        return entry.pinned
+
+    def search(self, query: str) -> list[HistoryEntry]:
+        """Фильтр по подстроке (регистронезависимо); пустой запрос — всё."""
+        if not query:
+            return self.entries()
+        lower = query.lower()
+        return [
+            e
+            for e in self.entries()
+            if (e.text and lower in e.text.lower())
+            or (e.kind == "image" and "изображение".startswith(lower))
+        ]
 
     def entries(self) -> list[HistoryEntry]:
         with self._lock:
             return list(self._entries)
 
     def clear(self) -> None:
+        """Очистить историю, кроме закреплённых."""
         with self._lock:
-            self._entries.clear()
+            self._entries = [e for e in self._entries if e.pinned]
             self._last_text = None
+            self._last_image = None
 
     def __len__(self) -> int:
         with self._lock:

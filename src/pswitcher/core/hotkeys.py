@@ -49,6 +49,10 @@ VK_LCONTROL = 0xA2
 VK_RCONTROL = 0xA3
 VK_LMENU = 0xA4
 VK_RMENU = 0xA5
+VK_OEM_2 = 0xBF  # «/»
+VK_OEM_3 = 0xC0  # «`» (тильца)
+VK_OEM_MINUS = 0xBD
+VK_OEM_PLUS = 0xBB
 
 #: имена клавиш в спеках (регистронезависимо) -> VK
 KEY_NAMES: Final[dict[str, int]] = {
@@ -93,6 +97,13 @@ KEY_NAMES: Final[dict[str, int]] = {
     "ctrl": VK_CONTROL,
     "alt": VK_MENU,
     "control": VK_CONTROL,
+    "`": VK_OEM_3,
+    "~": VK_OEM_3,
+    "oem_3": VK_OEM_3,
+    "backquote": VK_OEM_3,
+    "-": VK_OEM_MINUS,
+    "=": VK_OEM_PLUS,
+    "/": VK_OEM_2,
     **{f"f{i}": 0x6F + i for i in range(1, 25)},
     **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz"},
     **{str(d): 0x30 + d for d in range(10)},
@@ -149,6 +160,10 @@ _VK_DISPLAY: Final[dict[int, str]] = {
     VK_LWIN: "LWin",
     VK_RWIN: "RWin",
     VK_APPS: "Apps",
+    VK_OEM_3: "`",
+    VK_OEM_MINUS: "-",
+    VK_OEM_PLUS: "=",
+    VK_OEM_2: "/",
 }
 
 

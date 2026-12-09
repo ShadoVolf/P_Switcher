@@ -56,3 +56,9 @@ def paste_text(text: str, *, restore_clipboard: bool = True) -> bool:
     finally:
         if restore_clipboard:
             clipboard.restore(snap)
+
+
+def send_paste() -> bool:
+    """Отправить Ctrl+V без записи в буфер (содержимое уже там)."""
+    send_combo(VK_CONTROL, ord("V"))
+    return True

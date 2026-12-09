@@ -14,6 +14,8 @@ class TestDefaults:
         assert s.hotkeys.convert_selection == "Shift+Pause"
         assert s.hotkeys.switch_layout == "RControl"
         assert s.hotkeys.toggle_autoreplace == "Ctrl+Alt+Insert"
+        assert s.hotkeys.clipboard_window == "Ctrl+`"
+        assert s.hotkeys.check_typos is None  # включается в настройках
 
     def test_defaults_parse_without_conflicts(self) -> None:
         s = Settings()
@@ -24,6 +26,7 @@ class TestDefaults:
             "toggle_autoreplace": Hotkey.parse("Ctrl+Alt+Insert"),
             "check_spelling": Hotkey.parse("Ctrl+Alt+L"),
             "ai_correct": Hotkey.parse("Ctrl+Shift+F"),
+            "clipboard_window": Hotkey.parse("Ctrl+`"),
         }
         assert hotkey_conflicts(s) == {}
 

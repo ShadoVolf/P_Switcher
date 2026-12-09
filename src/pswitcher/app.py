@@ -69,20 +69,26 @@ def main() -> int:
 
 def _run_gui(runtime: Runtime) -> int:
     """Трей + окна PySide6; блокируется до выхода из меню трея."""
-    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtCore import QObject, QTimer, Signal
     from PySide6.QtWidgets import QApplication
 
     from pswitcher.core.textops import EditSpan
+    from pswitcher.ui.clipboard_window import ClipboardWindow
     from pswitcher.ui.confirmation import ConfirmationDialog
     from pswitcher.ui.settings_dialog import SettingsDialog
     from pswitcher.ui.tray import TrayIcon
+    from pswitcher.win.clipboard import ClipboardHistory
 
     app = QApplication(sys.argv)
     app.setApplicationName("P_Switcher")
     app.setQuitOnLastWindowClosed(False)
 
+    #: история буфера обмена (запись — опрос ниже, менеджеры паролей исключены)
+    clipboard_history = ClipboardHistory(max_entries=100)
+
     tray: TrayIcon
     settings_dialog: SettingsDialog | None = None
+    clipboard_window: ClipboardWindow | None = None
 
     def quit_app() -> None:
         """Выход: остановить трей и хук, закрыть цикл событий."""
@@ -100,6 +106,30 @@ def _run_gui(runtime: Runtime) -> int:
         settings_dialog.exec()
         settings_dialog = None
         tray.update_state()
+
+    def open_clipboard_window() -> None:
+        """Открыть окно буфера обмена/шаблонов (из GUI-потока)."""
+        nonlocal clipboard_window
+        if clipboard_window is not None and clipboard_window.isVisible():
+            clipboard_window.raise_()
+            return
+        clipboard_window = ClipboardWindow(runtime, clipboard_history)
+        runtime.set_ui_busy(True)  # автозамена не портит поиск в окне
+        clipboard_window.exec()
+        runtime.set_ui_busy(False)
+        clipboard_window = None
+
+    class ClipboardBridge(QObject):
+        """Мост поток хука → GUI-поток: открывает окно Ctrl+`."""
+
+        open_requested = Signal()
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.open_requested.connect(self._open)
+
+        def _open(self) -> None:
+            open_clipboard_window()
 
     class ConfirmationBridge(QObject):
         """Мост поток хука → GUI-поток: показывает окно подтверждения."""
@@ -130,16 +160,26 @@ def _run_gui(runtime: Runtime) -> int:
             original, edits, warning
         )
     )
+    clipboard_bridge = ClipboardBridge()
+    runtime.set_clipboard_window(clipboard_bridge.open_requested.emit)
 
     tray = TrayIcon(
         runtime,
         open_settings=open_settings,
+        open_clipboard=open_clipboard_window,
         on_quit=quit_app,
     )
     runtime.set_state_listener(tray.update_state)
     tray.start()
 
+    # опрос буфера обмена: новые копирования попадают в историю
+    poll = QTimer()
+    poll.setInterval(1200)
+    poll.timeout.connect(clipboard_history.record_current)
+    poll.start()
+
     code = app.exec()
+    poll.stop()
     runtime.stop()
     return code
 

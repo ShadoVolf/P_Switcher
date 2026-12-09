@@ -15,6 +15,7 @@ from typing import Any
 
 from pswitcher.core.exclusions import DEFAULT_EXCLUDED_APPS
 from pswitcher.core.hotkeys import Hotkey, HotkeyError, find_conflicts, parse_hotkeys
+from pswitcher.core.templates import TemplateEntry
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,8 @@ class HotkeySettings:
     ai_correct: str | None = "Ctrl+Shift+F"
     #: офлайн-проверка опечаток (результат в окне подтверждения)
     check_typos: str | None = None
+    #: окно истории буфера обмена и шаблонов
+    clipboard_window: str | None = "Ctrl+`"
 
     def specs(self) -> dict[str, str | None]:
         return {
@@ -41,6 +44,7 @@ class HotkeySettings:
             "check_spelling": self.check_spelling,
             "ai_correct": self.ai_correct,
             "check_typos": self.check_typos,
+            "clipboard_window": self.clipboard_window,
         }
 
     def parse(self) -> dict[str, Hotkey]:
@@ -139,6 +143,8 @@ class Settings:
     ai: AISettings = dataclasses.field(default_factory=AISettings)
     #: каталог с пользовательскими частотными словарями (en.txt / ru.txt)
     dict_dir: str = ""
+    #: шаблоны текста ({date}/{time}/{datetime}), хоткей у каждого
+    templates: list[TemplateEntry] = dataclasses.field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -150,6 +156,7 @@ class Settings:
             "spellcheck": dataclasses.asdict(self.spellcheck),
             "ai": dataclasses.asdict(self.ai),
             "dict_dir": self.dict_dir,
+            "templates": [dataclasses.asdict(t) for t in self.templates],
         }
 
     @classmethod
@@ -206,6 +213,20 @@ class Settings:
                 settings.ai = ai
             elif field.name in ("excluded_apps", "excluded_words") and isinstance(value, list):
                 setattr(settings, field.name, [str(v) for v in value])
+            elif field.name == "templates" and isinstance(value, list):
+                parsed_templates: list[TemplateEntry] = []
+                for item in value:
+                    if not isinstance(item, dict):
+                        continue
+                    t = TemplateEntry()
+                    if isinstance(item.get("name"), str):
+                        t.name = item["name"]
+                    if isinstance(item.get("body"), str):
+                        t.body = item["body"]
+                    hotkey = item.get("hotkey")
+                    t.hotkey = hotkey if isinstance(hotkey, str) else None
+                    parsed_templates.append(t)
+                settings.templates = parsed_templates
             elif isinstance(value, type(getattr(settings, field.name))):
                 setattr(settings, field.name, value)
         return settings
