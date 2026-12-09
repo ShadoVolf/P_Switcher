@@ -3,7 +3,6 @@
 from pswitcher.win.keyboard_hook import (
     VK_BACK,
     VK_LEFT,
-    VK_RETURN,
     VK_SHIFT,
     VK_SPACE,
     WordBuffer,

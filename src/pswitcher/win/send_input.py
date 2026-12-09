@@ -16,7 +16,6 @@ import logging
 import sys
 import threading
 import time
-from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -87,10 +86,7 @@ if sys.platform == "win32":
     _SendInput = _user32.SendInput
     _SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
     _SendInput.restype = wintypes.UINT
-else:
-    KEYBDINPUT = None  # type: ignore[misc, assignment]
-    INPUT = None  # type: ignore[misc, assignment]
-    _SendInput = None
+# на других платформах структуры не определены: _send() сначала требует win32
 
 
 def _require_win32() -> None:
@@ -98,7 +94,7 @@ def _require_win32() -> None:
         raise RuntimeError("SendInput доступен только на Windows")
 
 
-def _kb_input(vk: int = 0, scan: int = 0, flags: int = 0) -> "INPUT":
+def _kb_input(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
     inp = INPUT()
     inp.type = INPUT_KEYBOARD
     inp.ki = KEYBDINPUT(
@@ -111,7 +107,7 @@ def _kb_input(vk: int = 0, scan: int = 0, flags: int = 0) -> "INPUT":
     return inp
 
 
-def _send(inputs: list) -> int:
+def _send(inputs: list[INPUT]) -> int:
     _require_win32()
     n = len(inputs)
     if n == 0:
@@ -128,7 +124,7 @@ def send_backspaces(count: int) -> int:
     """Отправить `count` нажатий Backspace. Возвращает число отправленных INPUT."""
     if count <= 0:
         return 0
-    events: list = []
+    events: list[INPUT] = []
     for _ in range(count):
         events.append(_kb_input(vk=VK_BACK, flags=0))
         events.append(_kb_input(vk=VK_BACK, flags=KEYEVENTF_KEYUP))
@@ -139,10 +135,8 @@ def send_unicode(text: str) -> int:
     """Напечатать Unicode-строку через KEYEVENTF_UNICODE (UTF-16 code units)."""
     if not text:
         return 0
-    events: list = []
-    # UTF-16 LE code units (surrogate pairs for non-BMP)
-    for unit in text.encode("utf-16le"):
-        pass  # need pairs
+    events: list[INPUT] = []
+    # UTF-16 LE code units (surrogate pairs для вне-BMP символов)
     import array
 
     for code in array.array("H", text.encode("utf-16le")):

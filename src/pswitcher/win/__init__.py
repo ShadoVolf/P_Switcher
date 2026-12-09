@@ -16,8 +16,8 @@ from pswitcher.win.clipboard import (
     temporary_text,
 )
 from pswitcher.win.keyboard_hook import (
-    KeyEvent,
     KeyboardHook,
+    KeyEvent,
     WordBuffer,
     get_foreground_layout_lang,
 )
@@ -33,26 +33,26 @@ from pswitcher.win.send_input import (
 )
 
 __all__ = [
+    "INJECTED_MARKER",
     "ClipboardHistory",
     "ClipboardSnapshot",
     "HistoryEntry",
-    "get_foreground_process_name",
-    "get_text",
-    "is_password_manager_foreground",
-    "restore",
-    "set_text",
-    "snapshot",
-    "temporary_text",
     "KeyEvent",
     "KeyboardHook",
-    "WordBuffer",
-    "get_foreground_layout_lang",
-    "INJECTED_MARKER",
     "ReplacementSession",
+    "WordBuffer",
     "apply_case_pattern",
     "cancel_active_replacement",
     "get_active_replacement",
+    "get_foreground_layout_lang",
+    "get_foreground_process_name",
+    "get_text",
+    "is_password_manager_foreground",
     "replace_word",
+    "restore",
     "send_backspaces",
     "send_unicode",
+    "set_text",
+    "snapshot",
+    "temporary_text",
 ]

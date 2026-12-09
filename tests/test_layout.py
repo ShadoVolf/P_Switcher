@@ -52,7 +52,7 @@ class TestRoundtrip:
             assert convert(ru, "ru", "en") == en
 
     def test_reverse_map_is_inverse(self) -> None:
-        assert RU_EN_MAP == {v: k for k, v in EN_RU_MAP.items()}
+        assert RU_EN_MAP == {v: k for k, v in EN_RU_MAP.items()}  # noqa: SIM300
 
     def test_same_language_identity(self) -> None:
         text = "abc ABC 123 !@# привет ПРИВЕТ"

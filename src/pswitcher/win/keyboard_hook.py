@@ -96,15 +96,16 @@ if sys.platform == "win32":
             ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
         ]
 
-    LowLevelKeyboardProc = ctypes.WINFUNCTYPE(
+    # прототип используется как декоратор C-callback; помечаем Any,
+    # чтобы mypy не ругался на нестандартный декоратор
+    LowLevelKeyboardProc: Any = ctypes.WINFUNCTYPE(
         ctypes.c_long,  # LRESULT
         ctypes.c_int,  # nCode
         wintypes.WPARAM,
         wintypes.LPARAM,
     )
-else:
-    KBDLLHOOKSTRUCT = None  # type: ignore[misc, assignment]
-    LowLevelKeyboardProc = None  # type: ignore[misc, assignment]
+# на других платформах структуры не определены: весь код ниже по цепочке
+# использует их только после успешного start(), который требует win32
 
 
 EventKind = Literal["down", "up"]
@@ -175,15 +176,12 @@ class WordBuffer:
 
 def _is_printable_vk(vk: int) -> bool:
     """Грубая эвристика: буквы/цифры/OEM-символы (без стрелок и F-клавиш)."""
-    if 0x30 <= vk <= 0x5A:  # 0-9 A-Z
-        return True
-    if 0xBA <= vk <= 0xC0:  # OEM 1-7, comma, period...
-        return True
-    if 0xDB <= vk <= 0xDF:  # OEM 4-6, 8
-        return True
-    if 0xE2 <= vk <= 0xE4:  # OEM 102 etc.
-        return True
-    return False
+    return (
+        0x30 <= vk <= 0x5A  # 0-9 A-Z
+        or 0xBA <= vk <= 0xC0  # OEM 1-7, comma, period...
+        or 0xDB <= vk <= 0xDF  # OEM 4-6, 8
+        or 0xE2 <= vk <= 0xE4  # OEM 102 etc.
+    )
 
 
 def get_foreground_layout_lang() -> Literal["en", "ru"] | None:
@@ -260,7 +258,7 @@ class KeyboardHook:
         if sys.platform == "win32" and self._hook_id:
             # разбудить GetMessage
             ctypes.windll.user32.PostThreadMessageW(
-                self._thread.ident if self._thread else 0,  # type: ignore[arg-type]
+                self._thread.ident if self._thread else 0,
                 WM_QUIT,
                 0,
                 0,
@@ -275,16 +273,17 @@ class KeyboardHook:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
 
-        @LowLevelKeyboardProc
         def _proc(n_code: int, w_param: int, l_param: int) -> int:
             if n_code == HC_ACTION:
                 try:
                     self._handle(w_param, l_param)
                 except Exception:
                     logger.exception("ошибка в обработчике хука")
-            return user32.CallNextHookEx(self._hook_id, n_code, w_param, l_param)
+            return int(user32.CallNextHookEx(self._hook_id, n_code, w_param, l_param))
 
-        self._proc = _proc  # anti-GC
+        # ctypes-прототип вызывается явно (а не как декоратор):
+        # mypy считает Any-декоратор untyped; явный вызов — то же самое
+        self._proc = LowLevelKeyboardProc(_proc)  # anti-GC
         self._hook_id = user32.SetWindowsHookExW(
             WH_KEYBOARD_LL,
             self._proc,

@@ -47,9 +47,7 @@ def _looks_like_stuck_caps(word: str) -> bool:
     if n_lower == 0 or n_upper == 0:
         return False
     # Title: первая upper, остальные lower
-    if letters[0].isupper() and all(c.islower() for c in letters[1:]):
-        return False
-    return True
+    return not (letters[0].isupper() and all(c.islower() for c in letters[1:]))
 
 
 def _fix_stuck_case(word: str) -> str:

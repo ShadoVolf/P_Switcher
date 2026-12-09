@@ -44,11 +44,17 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+# RUF001-RUF003 (неоднозначные юникод-символы) отключены: проект
+# документируется на русском, кириллица в строках/комментариях — норма
+ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.mypy]
 python_version = "3.11"
 mypy_path = "src"
 packages = ["pswitcher"]
+# win-слой использует ctypes.windll/WINFUNCTYPE и ветки sys.platform —
+# проверяем весь проект как на win32 (ядро платформонезависимо, это не влияет)
+platform = "win32"
 check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true

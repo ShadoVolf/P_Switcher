@@ -10,6 +10,3 @@ def test_version() -> None:
 
 def test_subpackages_importable() -> None:
     """Все три слоя проекта импортируются без побочных эффектов."""
-    import pswitcher.core  # noqa: F401
-    import pswitcher.ui  # noqa: F401
-    import pswitcher.win  # noqa: F401

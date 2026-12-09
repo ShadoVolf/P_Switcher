@@ -16,9 +16,10 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from typing import Iterator, Literal
+from ctypes import wintypes
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +81,6 @@ class HistoryEntry:
 
 
 if sys.platform == "win32":
-    from ctypes import wintypes
-
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -125,8 +124,8 @@ if sys.platform == "win32":
         _kernel32.OpenProcess.restype = wintypes.HANDLE
         _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         _kernel32.CloseHandle.restype = wintypes.BOOL
-        # QueryFullProcessImageNameW
-        _QueryFullProcessImageNameW = _kernel32.QueryFullProcessImageNameW
+        # QueryFullProcessImageNameW (Any: прототип может отсутствовать)
+        _QueryFullProcessImageNameW: Any = _kernel32.QueryFullProcessImageNameW
         _QueryFullProcessImageNameW.argtypes = (
             wintypes.HANDLE,
             wintypes.DWORD,
