@@ -40,6 +40,13 @@ pip install -e .
 p-switcher
 ```
 
+## Документация
+
+* [Установка и запуск](docs/installation.md) — venv, PyCharm, `pip install -e .`, запуск из исходников
+* [Архитектура](docs/architecture.md) — слои `core` / `win` / `ui`, цепочка запуска, поток автозамены, AI-модуль
+* [Устранение неполадок](docs/troubleshooting.md) — `ModuleNotFoundError`, «GUI недоступен», хук не запустился
+* [Ограничения](docs/limitations.md) — UIPI, игры, защищённые поля, терминалы
+
 ## Сборка exe
 
 При пуше тега `v*` запускается [workflow релиза](.github/workflows/release.yml):
