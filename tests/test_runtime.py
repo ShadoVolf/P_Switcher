@@ -102,7 +102,7 @@ def manual_settings() -> Settings:
 
 class TestHotkeyActions:
     def test_pause_converts_last_word(self) -> None:
-        runtime, fake = make_runtime(settings=manual_settings())
+        runtime, fake = make_sync_runtime(settings=manual_settings())
         # слово набрано и завершено пробелом
         runtime.handle_event("down", ord("G"))
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
@@ -111,14 +111,14 @@ class TestHotkeyActions:
         assert fake.replacements == [(7, "привет ")]
 
     def test_pause_without_space(self) -> None:
-        runtime, fake = make_runtime(settings=manual_settings())
+        runtime, fake = make_sync_runtime(settings=manual_settings())
         runtime.handle_event("down", ord("G"))
         runtime.handle_event("down", KEY_NAMES["pause"], word_vks=GHBDTN_VKS)
         # слово не завершено пробелом: стереть только слово
         assert fake.replacements == [(6, "привет")]
 
     def test_pause_no_word_noop(self) -> None:
-        runtime, fake = make_runtime(settings=manual_settings())
+        runtime, fake = make_sync_runtime(settings=manual_settings())
         runtime.handle_event("down", KEY_NAMES["pause"])
         assert fake.replacements == []
 
@@ -159,6 +159,8 @@ class TestHotkeyActions:
         assert "convert_selection" in Runtime._ASYNC_ACTIONS
         assert "check_typos" in Runtime._ASYNC_ACTIONS
         assert "ai_convert_last_word" in Runtime._ASYNC_ACTIONS
+        # Pause: SendInput в потоке хука замораживает ввод системы
+        assert "convert_last_word" in Runtime._ASYNC_ACTIONS
 
     def test_rcontrol_switches_layout(self) -> None:
         ports = FakePorts(layout="en")
@@ -184,7 +186,7 @@ class TestHotkeyActions:
 
 class TestAutoreplace:
     def test_space_triggers_convert(self) -> None:
-        runtime, fake = make_runtime()
+        runtime, fake = make_sync_runtime(settings=Settings())
         swallow = runtime.handle_event(
             "down", KEY_NAMES["space"], word_vks=GHBDTN_VKS
         )
@@ -195,7 +197,7 @@ class TestAutoreplace:
         assert swallow is True
 
     def test_real_word_not_replaced(self) -> None:
-        runtime, fake = make_runtime()
+        runtime, fake = make_sync_runtime(settings=Settings())
         hello_vks = [ord(c) for c in "HELLO"]
         swallow = runtime.handle_event(
             "down", KEY_NAMES["space"], word_vks=hello_vks
@@ -206,7 +208,7 @@ class TestAutoreplace:
         assert swallow is False
 
     def test_disabled_by_toggle(self) -> None:
-        runtime, fake = make_runtime()
+        runtime, fake = make_sync_runtime(settings=Settings())
         runtime.handle_event("down", KEY_NAMES["lctrl"])
         runtime.handle_event("down", KEY_NAMES["lalt"])
         runtime.handle_event("down", KEY_NAMES["insert"])  # выключили
@@ -214,7 +216,7 @@ class TestAutoreplace:
         assert fake.replacements == []
 
     def test_injected_events_ignored(self) -> None:
-        runtime, fake = make_runtime()
+        runtime, fake = make_sync_runtime(settings=Settings())
         swallow = runtime.handle_event(
             "down", KEY_NAMES["space"], injected=True, word_vks=GHBDTN_VKS
         )
@@ -235,7 +237,9 @@ class TestAutoreplace:
             return False  # «замена отменена»
 
         base = ports.to_ports()
-        with_cancel = dataclasses.replace(base, replace_word=_fail_replace)
+        with_cancel = dataclasses.replace(
+            base, replace_word=_fail_replace, run_async=lambda job: job()
+        )
         runtime = Runtime(Settings(), ports=with_cancel)
         swallow = runtime.handle_event(
             "down", KEY_NAMES["space"], word_vks=GHBDTN_VKS
@@ -243,10 +247,40 @@ class TestAutoreplace:
         assert calls == [(6, "привет ")]
         assert swallow is True
 
+    def test_replacement_scheduled_off_hook_thread(self) -> None:
+        """Замена уходит в run_async: колбэк хука не ждёт SendInput.
+
+        Регрессия зависания редактора: SendInput из колбэка
+        WH_KEYBOARD_LL блокирует доставку ввода на время замены, а при
+        заменах подряд (сменили слово — тут же печатаем следующее)
+        Windows по таймаутам LowLevelHooksTimeout снимает хук. Теперь
+        хук только решает и проглатывает пробел, а стирание/печать
+        исполняются вне потока хука.
+        """
+        jobs: list = []
+        ports = FakePorts()
+        base = ports.to_ports()
+        scheduled = dataclasses.replace(
+            base, run_async=jobs.append
+        )
+        runtime = Runtime(Settings(), ports=scheduled)
+        swallow = runtime.handle_event(
+            "down", KEY_NAMES["space"], word_vks=GHBDTN_VKS
+        )
+        # решение принято сразу: пробел проглочен, замена ещё НЕ выполнялась
+        assert swallow is True
+        assert ports.replacements == []
+        assert ports.switch_calls == []
+        assert len(jobs) == 1
+        # фоновое исполнение: стирание+печать, затем переключение раскладки
+        jobs[0]()
+        assert ports.replacements == [(6, "привет ")]
+        assert ports.switch_calls == ["ru"]
+
 
 class TestApplySettings:
     def test_hotkeys_reapplied_without_restart(self) -> None:
-        runtime, fake = make_runtime(settings=manual_settings())
+        runtime, fake = make_sync_runtime(settings=manual_settings())
         new_settings = manual_settings()
         new_settings.hotkeys.convert_last_word = "F9"
         runtime.apply_settings(new_settings)
@@ -260,7 +294,7 @@ class TestApplySettings:
         assert fake.replacements == [(7, "привет ")]
 
     def test_min_word_len_applied(self) -> None:
-        runtime, fake = make_runtime()
+        runtime, fake = make_sync_runtime(settings=Settings())
         new_settings = Settings()
         new_settings.min_word_len = 7
         runtime.apply_settings(new_settings)
@@ -273,7 +307,10 @@ class TestExclusions:
     def test_no_interventions_in_excluded_app(self) -> None:
         """В менеджере паролей — ни автозамены, ни ручных действий."""
         ports = FakePorts(foreground_process="KeePass.exe")
-        runtime = Runtime(Settings(), ports=ports.to_ports())
+        base = ports.to_ports()
+        runtime = Runtime(
+            Settings(), ports=dataclasses.replace(base, run_async=lambda job: job())
+        )
         # автозамена по пробелу подавлена
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
         assert ports.replacements == []
@@ -287,7 +324,10 @@ class TestExclusions:
 
     def test_normal_app_not_excluded(self) -> None:
         ports = FakePorts(foreground_process="notepad.exe")
-        runtime = Runtime(Settings(), ports=ports.to_ports())
+        base = ports.to_ports()
+        runtime = Runtime(
+            Settings(), ports=dataclasses.replace(base, run_async=lambda job: job())
+        )
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
         assert ports.replacements == [(6, "привет ")]
 
@@ -295,12 +335,12 @@ class TestExclusions:
         """Слово-исключение детектор не переключает."""
         settings = Settings()
         settings.excluded_words = ["ghbdtn"]
-        runtime, fake = make_runtime(settings=settings)
+        runtime, fake = make_sync_runtime(settings=settings)
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
         assert fake.replacements == []
 
     def test_add_word_to_exclusions_applies_immediately(self) -> None:
-        runtime, fake = make_runtime()
+        runtime, fake = make_sync_runtime(settings=Settings())
         # до добавления слово конвертируется
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
         assert fake.replacements == [(6, "привет ")]
@@ -325,7 +365,7 @@ class TestExclusions:
     def test_remove_word_from_exclusions(self) -> None:
         settings = Settings()
         settings.excluded_words = ["ghbdtn"]
-        runtime, fake = make_runtime(settings=settings)
+        runtime, fake = make_sync_runtime(settings=settings)
         runtime.remove_word_from_exclusions("GHBdtN")
         assert runtime.settings.excluded_words == []
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
@@ -536,7 +576,7 @@ class TestConfirmationFlow:
         assert ports.pasted == []
 
     def test_ui_busy_suppresses_autoreplace_and_hotkeys(self) -> None:
-        runtime, fake = make_runtime()
+        runtime, fake = make_sync_runtime(settings=Settings())
         runtime.set_ui_busy(True)
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
         runtime.handle_event("down", KEY_NAMES["pause"], word_vks=GHBDTN_VKS)

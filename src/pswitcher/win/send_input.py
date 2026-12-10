@@ -296,6 +296,11 @@ class ReplacementSession:
 _active: ReplacementSession | None = None
 _active_lock = threading.Lock()
 
+#: серийный замок замен: LLM-замена (фоновый поток) и замена по пробелу
+#: не должны вперемешку отправлять SendInput в input-поток — иначе в
+#: очереди ввода перемешиваются Backspace двух разных слов
+_replace_lock = threading.Lock()
+
 
 def get_active_replacement() -> ReplacementSession | None:
     with _active_lock:
@@ -314,23 +319,29 @@ def replace_word(char_count: int, new_text: str, *, delay_ms: float = 0) -> bool
 
     Возвращает True, если замена дошла до конца без отмены.
     delay_ms — пауза между backspace-блоком и печатью (обычно 0).
+
+    Выполняется в фоновом потоке (никогда — в колбэке LL-хука):
+    SendInput из потока хука блокирует ввод всей системы, пока
+    инжектированные события не пройдут цепочку хуков, включая наш же
+    занятый колбэк. Параллельные замены сериализуются (_replace_lock).
     """
     global _active
     session = ReplacementSession(expected_len=char_count, replacement=new_text)
     with _active_lock:
         _active = session
     try:
-        if char_count > 0:
-            send_backspaces(char_count)
-        if session.is_cancelled():
-            logger.info("замена отменена после backspace")
-            return False
-        if delay_ms > 0:
-            time.sleep(delay_ms / 1000.0)
-        if session.is_cancelled():
-            return False
-        send_unicode(new_text)
-        return not session.is_cancelled()
+        with _replace_lock:
+            if char_count > 0:
+                send_backspaces(char_count)
+            if session.is_cancelled():
+                logger.info("замена отменена после backspace")
+                return False
+            if delay_ms > 0:
+                time.sleep(delay_ms / 1000.0)
+            if session.is_cancelled():
+                return False
+            send_unicode(new_text)
+            return not session.is_cancelled()
     finally:
         with _active_lock:
             if _active is session:

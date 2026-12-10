@@ -597,10 +597,17 @@ class Runtime:
     def _autoreplace_word(self, word_vks: list[int]) -> bool:
         """Заменить слово по пробелу-инициатору; True — пробел проглотить.
 
-        Пробел, запустивший замену, не отдаётся приложению (хук его съедает
-        по возврату True): стираем ровно слово, печатаем замену с завершающим
-        пробелом. Гонка «исходный пробел доставляется до/после инжектированных
-        Backspace» исчезает — пробел приходит только от нас, ровно один.
+        Решение принимается здесь, в потоке LL-хука (словари,
+        микросекунды), а сама замена выполняется в фоновом потоке
+        (_execute_autoreplace): SendInput из колбэка LL-хука блокирует
+        ввод всей системы на время замены, а при заменах подряд
+        (заменили слово — тут же печатаем следующее в обратную сторону)
+        приводит к зависанию редактора и тихому снятию хука системой по
+        таймаутам LowLevelHooksTimeout. Пробел, запустивший замену, не
+        отдаётся приложению (хук его съедает по возврату True):
+        стираем ровно слово, печатаем замену с завершающим пробелом.
+        Гонка «исходный пробел vs инжектированные Backspace» исчезает —
+        пробел приходит только от нас, ровно один.
         """
         assert self._autoreplace is not None
         lang = self._current_layout()
@@ -610,15 +617,31 @@ class Runtime:
         if result.action == "none" or result.replacement is None:
             return False
         # стереть только слово (пробел-инициатор проглочен),
-        # напечатать замену и пробел
-        ok = self._ports.replace_word(len(result.typed), result.replacement + " ")
-        if not ok:
-            logger.debug("автозамена отменена пользователем (%d символов)", len(result.typed))
-            # пробел всё равно уже проглочен — True
-            return True
-        if result.action == "convert" and result.target_lang is not None:
-            self._ports.switch_layout(result.target_lang)
+        # напечатать замену и пробел — в фоне, не блокируя ввод
+        typed_len = len(result.typed)
+        text = result.replacement + " "
+        target = result.target_lang if result.action == "convert" else None
+        self._run_async(
+            lambda: self._execute_autoreplace(typed_len, text, target)
+        )
+        # пробел всё равно проглочен — True
         return True
+
+    def _execute_autoreplace(
+        self, char_count: int, text: str, target: Language | None
+    ) -> None:
+        """Фоновое исполнение автозамены: SendInput вне потока хука.
+
+        Раскладка переключается после замены: раскладку надо поменять к
+        моменту следующего слова пользователя, а текст замены
+        печатается через KEYEVENTF_UNICODE и от раскладки не зависит.
+        """
+        ok = self._ports.replace_word(char_count, text)
+        if not ok:
+            logger.debug("автозамена отменена пользователем (%d символов)", char_count)
+            return
+        if target is not None:
+            self._ports.switch_layout(target)
 
     def set_active_ai_profile(self, name: str) -> None:
         """Быстрое переключение AI-профиля (из трея/хоткеем).
@@ -646,6 +669,9 @@ class Runtime:
             "convert_selection",
             "check_typos",
             "ai_convert_last_word",
+            # Pause: ручная конвертация тоже печатает через SendInput —
+            # в потоке хука это тот же источник зависания ввода
+            "convert_last_word",
         }
     )
 

@@ -1,5 +1,7 @@
 """Тесты логики эмуляции ввода (без реального SendInput)."""
 
+import time
+
 from pswitcher.win.send_input import (
     ReplacementSession,
     apply_case_pattern,
@@ -37,3 +39,101 @@ class TestReplacementSession:
         # без активной сессии cancel безопасен
         cancel_active_replacement()
         assert get_active_replacement() is None
+
+
+class TestReplaceWord:
+    """Логика replace_word без реального SendInput (monkeypatch send_*)."""
+
+    def test_cancelled_midway_skips_typing(self, monkeypatch) -> None:
+        """Отмена во время backspace-блока — печать не выполняется.
+
+        Регрессия: между backspace и печатью пользователь нажал клавишу
+        (хук вызывает cancel_active_replacement) — печатать нельзя,
+        иначе чужие буквы попадут внутрь заменяемого слова.
+        """
+        import pswitcher.win.send_input as si
+
+        def _fake_backspaces(count: int) -> int:
+            # хук заметил живой ввод и отменил активную сессию
+            cancel_active_replacement()
+            return count * 2
+
+        typed: list[str] = []
+        monkeypatch.setattr(si, "send_backspaces", _fake_backspaces)
+        monkeypatch.setattr(si, "send_unicode", typed.append)
+        ok = si.replace_word(6, "привет ")
+        assert ok is False
+        assert typed == []
+
+    def test_full_run_types_text_and_unregisters(self, monkeypatch) -> None:
+        import pswitcher.win.send_input as si
+
+        calls: list[str] = []
+        monkeypatch.setattr(
+            si, "send_backspaces", lambda count: calls.append(f"bs{count}")
+        )
+        monkeypatch.setattr(si, "send_unicode", lambda text: calls.append(text))
+        ok = si.replace_word(6, "привет ")
+        assert ok is True
+        assert calls == ["bs6", "привет "]
+        # сессия снята: следующее живое нажатие ничего не отменяет
+        assert get_active_replacement() is None
+
+    def test_concurrent_replacements_serialized(self, monkeypatch) -> None:
+        """Две замены не пересекаются: вторая ждёт окончания первой.
+
+        Регрессия: LLM-замена (фоновый поток) и замена по пробелу
+        отправляли SendInput вперемешку — в редакторе перемешивались
+        Backspace двух разных слов.
+        """
+        import threading
+
+        import pswitcher.win.send_input as si
+
+        order: list[str] = []
+        first_entered = threading.Event()
+        release_first = threading.Event()
+
+        def _fake_backspaces(count: int) -> int:
+            return count * 2
+
+        def _fake_unicode(text: str) -> int:
+            if text == "первая":
+                first_entered.set()
+                # первая замена «висит» в критической секции
+                assert release_first.wait(timeout=2.0)
+            order.append(text)
+            return len(text)
+
+        monkeypatch.setattr(si, "send_backspaces", _fake_backspaces)
+        monkeypatch.setattr(si, "send_unicode", _fake_unicode)
+
+        first_done = threading.Event()
+        second_done = threading.Event()
+
+        def _first() -> None:
+            si.replace_word(1, "первая")
+            first_done.set()
+
+        def _second() -> None:
+            si.replace_word(1, "вторая")
+            second_done.set()
+
+        first = threading.Thread(target=_first, daemon=True)
+        first.start()
+        # первая гарантированно в критической секции до старта второй
+        assert first_entered.wait(timeout=2.0)
+
+        second = threading.Thread(target=_second, daemon=True)
+        second.start()
+        time.sleep(0.05)  # у второй было время нарушить очередь — если может
+        # вторая не напечатала и не завершилась, пока первая в секции
+        assert order == []
+        assert not second_done.is_set()
+
+        release_first.set()
+        assert first_done.wait(timeout=2.0)
+        assert second_done.wait(timeout=2.0)
+        first.join(timeout=2.0)
+        second.join(timeout=2.0)
+        assert order == ["первая", "вторая"]

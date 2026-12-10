@@ -15,6 +15,7 @@ Callback on_event возвращает True, когда событие нужн�
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import dataclasses
 import logging
@@ -26,6 +27,18 @@ from ctypes import wintypes
 from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
+
+#: отмена активной замены при живом вводе — один импорт на модуль вместо
+#: importlib-поиска sys.modules на каждое нажатие в потоке хука
+_cancel_active_replacement: Callable[[], None] | None
+try:
+    from pswitcher.win.send_input import (
+        cancel_active_replacement as _cancel_hook,
+    )
+
+    _cancel_active_replacement = _cancel_hook
+except Exception:  # pragma: no cover — send_input недоступен (нестандартные сборки)
+    _cancel_active_replacement = None
 
 # --- WinAPI constants (локальные, без зависимости от win32con при импорте) ---
 WH_KEYBOARD_LL = 13
@@ -349,14 +362,6 @@ class KeyboardHook:
             wintypes.LPARAM,
         )
         user32.CallNextHookEx.restype = ctypes.c_long
-        user32.PeekMessageW.argtypes = (
-            ctypes.POINTER(wintypes.MSG),
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.UINT,
-            wintypes.UINT,
-        )
-        user32.PeekMessageW.restype = wintypes.BOOL
         user32.TranslateMessage.argtypes = (ctypes.POINTER(wintypes.MSG),)
         user32.TranslateMessage.restype = wintypes.BOOL
         user32.DispatchMessageW.argtypes = (ctypes.POINTER(wintypes.MSG),)
@@ -368,6 +373,14 @@ class KeyboardHook:
             wintypes.LPARAM,
         )
         user32.PostThreadMessageW.restype = wintypes.BOOL
+        user32.GetMessageW.argtypes = (
+            ctypes.POINTER(wintypes.MSG),
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.UINT,
+        )
+        # BOOL, но GetMessage может вернуть -1 при ошибке — знаковый тип
+        user32.GetMessageW.restype = ctypes.c_ssize_t
 
         def _proc(n_code: int, w_param: int, l_param: int) -> int:
             swallow = False
@@ -406,18 +419,24 @@ class KeyboardHook:
         self._ready.set()
         logger.info("WH_KEYBOARD_LL установлен (id=%s)", self._hook_id)
 
-        # message loop — обязателен для LL-хука
+        # message loop — обязателен для LL-хука. GetMessage блокируется
+        # до события: клавиши доставляются без добавленной задержки.
+        # Прежний вариант PeekMessageW + sleep(10ms) опрашивал очередь и
+        # добавлял до 10 мс к доставке каждой клавиши (ввод не доходит
+        # до приложений, пока колбэк LL-хука не отработал) — на живом
+        # наборе это ощущается как подлагивание/зависание редактора.
+        # stop() посылает WM_QUIT в этот поток — блокировка прерывается.
         msg = wintypes.MSG()
         while not self._stop.is_set():
-            # таймаут через Peek, чтобы реагировать на stop
-            has = user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1)  # PM_REMOVE=1
-            if has:
-                if msg.message == WM_QUIT:
-                    break
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-            else:
-                time.sleep(0.01)
+            result = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if result <= 0:  # 0 — WM_QUIT, -1 — ошибка очереди сообщений
+                if result < 0:
+                    logger.error("GetMessageW failed: %s", ctypes.get_last_error())
+                break
+            if msg.message == WM_QUIT:
+                break
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
 
         if self._hook_id:
             user32.UnhookWindowsHookEx(self._hook_id)
@@ -442,13 +461,15 @@ class KeyboardHook:
         )
 
         # если идёт автозамена — любое живое нажатие отменяет её
-        if kind == "down" and not injected:
-            try:
-                from pswitcher.win.send_input import cancel_active_replacement
-
-                cancel_active_replacement()
-            except Exception:
-                pass
+        # (инжектированные события сюда не доходят — выходят раньше;
+        # проверка not injected — на случай ignore_injected=False)
+        if (
+            kind == "down"
+            and not injected
+            and _cancel_active_replacement is not None
+        ):
+            with contextlib.suppress(Exception):
+                _cancel_active_replacement()
 
         word_vks = self._feed_buffer(kind, event.vk)
 

@@ -330,20 +330,17 @@ def temporary_text(text: str) -> Iterator[None]:
         restore(snap)
 
 
-def get_foreground_process_name() -> str | None:
-    """Имя exe foreground-процесса (lowercase) или None."""
-    if sys.platform != "win32" or _QueryFullProcessImageNameW is None:
-        return None
+#: кеш имён процессов по hwnd: хук клавиатуры спрашивает имя активного
+#: процесса на каждом событии — без кеша это OpenProcess +
+#: QueryFullProcessImageNameW на каждое нажатие в потоке LL-хука
+_fg_process_cache: dict[int, tuple[int, str]] = {}
+_fg_cache_lock = threading.Lock()
+
+
+def _lookup_process_name(hwnd: int, pid: int) -> str | None:
     assert _user32 is not None and _kernel32 is not None
-    hwnd = _user32.GetForegroundWindow()
-    if not hwnd:
-        return None
-    pid = wintypes.DWORD()
-    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    if not pid.value:
-        return None
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    handle = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    handle = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         return None
     try:
@@ -352,10 +349,41 @@ def get_foreground_process_name() -> str | None:
         if not _QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
             return None
         path = buf.value
-        name = path.rsplit("\\", 1)[-1].lower()
-        return name
+        return path.rsplit("\\", 1)[-1].lower()
     finally:
         _kernel32.CloseHandle(handle)
+
+
+def get_foreground_process_name() -> str | None:
+    """Имя exe foreground-процесса (lowercase) или None.
+
+    Результат кешируется по hwnd: пока окно живо, имя его процесса
+    не меняется (проверка pid ловит переиспользование дескриптора).
+    """
+    if sys.platform != "win32" or _QueryFullProcessImageNameW is None:
+        return None
+    assert _user32 is not None and _kernel32 is not None
+    hwnd = _user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    pid_value = int(pid.value)
+    if not pid_value:
+        return None
+    with _fg_cache_lock:
+        cached = _fg_process_cache.get(hwnd)
+    if cached is not None and cached[0] == pid_value:
+        return cached[1]
+    name = _lookup_process_name(hwnd, pid_value)
+    if name is not None:
+        with _fg_cache_lock:
+            if len(_fg_process_cache) >= 16:
+                # окна закрываются, дескрипторы переиспользуются:
+                # полный сброс проще и дешевле отслеживания мёртвых hwnd
+                _fg_process_cache.clear()
+            _fg_process_cache[hwnd] = (pid_value, name)
+    return name
 
 
 def is_password_manager_foreground(
