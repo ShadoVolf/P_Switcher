@@ -14,17 +14,39 @@
 
 Частотные словари (src/pswitcher/core/data/*.txt) кладутся внутрь пакета
 pswitcher в бандле, поэтому их загрузка через importlib.resources
-(pswitcher.core.detector) работает без изменений кода. Win32-модули
-(pywin32) и PySide6 импортируются статически и подхватываются анализом
-без hiddenimports — как и в CLI-сборке релизного workflow.
+(pswitcher.core.detector) работает без изменений кода.
+
+Сторонние зависимости приложения — только httpx и PySide6 (win-слой
+использует ctypes, pywin32 не импортируется). Обе перечислены в
+hiddenimports явно и проверяются перед сборкой: если их нет в
+окружении (например, забыли ``pip install -e .``), сборка падает с
+понятной ошибкой вместо «тихого» exe, падающего при запуске с
+ModuleNotFoundError.
 """
 
-import re
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve()
 SRC = ROOT / "src"
 ENTRY = SRC / "pswitcher" / "app.py"
+
+# --- pre-flight: сторонние зависимости обязаны быть в окружении сборки ---
+# Импортируем, а не только ищем через find_spec: подхватываются и сломанные
+# транзитивные цепочки (например, httpx без anyio/sniffio) — иначе сборка
+# «тихо» выпустит exe, падающий при запуске с ModuleNotFoundError.
+REQUIRED_DEPS = ["httpx", "PySide6"]
+_missing = []
+for _dep in REQUIRED_DEPS:
+    try:
+        __import__(_dep)
+    except Exception as _exc:
+        _missing.append(f"{_dep} ({_exc})")
+if _missing:
+    raise SystemExit(
+        "P_Switcher.spec: в окружении сборки не работают зависимости: "
+        + ", ".join(_missing)
+        + '\nВыполните: pip install -e . pyinstaller'
+    )
 
 # --- данные пакета: частотные словари + файл с источниками ---
 DATA_DIR = SRC / "pswitcher" / "core" / "data"
@@ -35,7 +57,7 @@ a = Analysis(
     [str(ENTRY)],
     pathex=[str(SRC)],
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=["httpx", "PySide6"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

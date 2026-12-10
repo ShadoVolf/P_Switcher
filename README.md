@@ -70,6 +70,13 @@ pyinstaller --clean --noconfirm P_Switcher.spec
 загрузка их через `importlib.resources` работает без изменений кода.
 Результат: `dist/P_Switcher.exe` (нужен PyInstaller >= 6).
 
+Важно: `pip install -e .` обязателен в том же окружении, которым
+запускается pyinstaller. Спек перед сборкой импортирует httpx и PySide6
+(все сторонние зависимости приложения): если их нет или сломана
+транзитивная цепочка (например, httpx без anyio/sniffio), сборка падает
+с понятной ошибкой вместо «тихого» exe, падающего при запуске с
+ModuleNotFoundError.
+
 ### Nuitka (альтернатива)
 
 У Nuitka нет .spec-файлов — все параметры собраны в скрипте
