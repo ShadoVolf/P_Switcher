@@ -3,6 +3,11 @@
 Собирает Runtime (настройки + ядро + хоткеи) и запускает хук клавиатуры.
 GUI (PySide6): трей + окна; при недоступности GUI процесс живёт в
 консоли и реагирует только на горячие клавиши.
+
+Запускается любым способом:
+* ``p-switcher`` / ``python -m pswitcher.app`` — установленное приложение;
+* ``python src/pswitcher/app.py`` — из клона репозитория без установки;
+* exe PyInstaller (аналогично первому пункту, пакет уже «установлен»).
 """
 
 from __future__ import annotations
@@ -11,9 +16,41 @@ import atexit
 import logging
 import sys
 import time
+from pathlib import Path
 
-from pswitcher import __version__
-from pswitcher.runtime import Runtime
+
+def _bootstrap_src_layout() -> None:
+    """Запуск файла напрямую: обеспечить импорт пакета pswitcher.
+
+    При ``python src/pswitcher/app.py`` интерпретатор кладёт в sys.path
+    каталог самого файла (src/pswitcher/), а не корень пакета — импорт
+    ``pswitcher`` падал с ModuleNotFoundError. Здесь src/ (каталог над
+    pswitcher/) добавляется в начало sys.path: исходники рядом с файлом
+    предпочтительнее установленной копии. Запускам через пакет
+    (-m, entry point, exe PyInstaller) путь уже верен — выходим сразу.
+    """
+    if __package__:
+        return  # запущено как модуль пакета (-m / entry point) — путь уже верен
+    import importlib
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    try:
+        importlib.import_module("pswitcher")
+    except ImportError:
+        print(
+            "P_Switcher: не найден пакет pswitcher; запустите "
+            "'pip install -e .' из корня репозитория",
+            file=sys.stderr,
+        )
+        raise
+
+
+# До этого импорта pswitcher может быть не установлен (запуск файла
+# напрямую): сначала обеспечиваем путь, затем импортируем.
+_bootstrap_src_layout()
+
+from pswitcher import __version__  # noqa: E402
+from pswitcher.runtime import Runtime  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
