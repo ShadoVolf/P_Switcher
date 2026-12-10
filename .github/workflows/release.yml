@@ -37,10 +37,8 @@ jobs:
           python-version: "3.11"
       - name: Install
         run: pip install -e . pyinstaller
-      - name: Build exe
-        run: >
-          pyinstaller --onefile --noconsole --clean --name P_Switcher
-          --collect-data pswitcher src/pswitcher/app.py
+      - name: Build exe (spec: P_Switcher.spec)
+        run: pyinstaller --clean --noconfirm P_Switcher.spec
       - name: Smoke check
         run: Get-Item dist/P_Switcher.exe | Select-Object Name, Length
       - uses: actions/upload-artifact@v4

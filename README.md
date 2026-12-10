@@ -55,13 +55,36 @@ python src\pswitcher\app.py
 ## Сборка exe
 
 При пуше тега `v*` запускается [workflow релиза](.github/workflows/release.yml):
-тесты на Windows → PyInstaller (один exe, `--noconsole`) → GitHub Release
-с архивом. Локально то же самое:
+тесты на Windows → PyInstaller (один exe, без консоли) → GitHub Release
+с архивом.
+
+### PyInstaller (спек-файл)
 
 ```powershell
 pip install -e . pyinstaller
-pyinstaller --onefile --noconsole --clean --name P_Switcher --collect-data pswitcher src/pswitcher/app.py
+pyinstaller --clean --noconfirm P_Switcher.spec
 ```
+
+Спек `P_Switcher.spec`: onefile, без консоли; частотные словари из
+`src/pswitcher/core/data` кладутся внутрь пакета `pswitcher`, поэтому
+загрузка их через `importlib.resources` работает без изменений кода.
+Результат: `dist/P_Switcher.exe` (нужен PyInstaller >= 6).
+
+### Nuitka (альтернатива)
+
+У Nuitka нет .spec-файлов — все параметры собраны в скрипте
+`build_nuitka.cmd` (Windows):
+
+```cmd
+build_nuitka.cmd
+```
+
+Скрипт сам ставит зависимости, берёт версию из `src/pswitcher/__init__.py`
+и собирает `dist\P_Switcher.exe`: `--onefile`, плагин PySide6, без консоли,
+словари через `--include-data-dir`, кеш распаковки в
+`%LOCALAPPDATA%` (`--onefile-tempdir-spec`). Первый запуск скрипта
+скачивает зависимости Nuitka — ответьте «y» или положитесь на флаг
+`--assume-yes-for-downloads`.
 
 ## Структура
 
