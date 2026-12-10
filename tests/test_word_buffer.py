@@ -173,3 +173,31 @@ class TestSpaceSwallowTracker:
         t.decide("down", 0x47, requested=False)
         t.decide("up", 0x47, requested=False)
         assert t.decide("up", VK_SPACE, requested=False) is True
+
+    def test_autorepeat_downs_swallowed_until_keyup(self) -> None:
+        """Autorepeat-keydown удержанного пробела не доходит до приложения.
+
+        Иначе редактор получал повторы нажатия, чей первый keydown съеден:
+        состояние клавиши у приложения ломается (#36).
+        """
+        t = self._tracker()
+        assert t.decide("down", VK_SPACE, requested=True) is True
+        # удержание: повторы
+        assert t.decide("down", VK_SPACE, requested=False) is True
+        assert t.decide("down", VK_SPACE, requested=False) is True
+        assert t.decide("up", VK_SPACE, requested=False) is True
+        # ожидание закрыто: следующее нажатие живёт обычной жизнью
+        assert t.decide("down", VK_SPACE, requested=False) is False
+        assert t.decide("up", VK_SPACE, requested=False) is False
+
+    def test_lost_keyup_self_heals_on_next_press(self) -> None:
+        """Keyup потерялся (система перевесила хук) — следующее нажатие
+        пробела закрывает ожидание: застрявший флаг не глотает ввод вечно."""
+        t = self._tracker()
+        t.decide("down", VK_SPACE, requested=True)  # keyup потерялся
+        # пользователь жмёт пробел снова (без автозамены)
+        assert t.decide("down", VK_SPACE, requested=False) is True  # застрявшее ожидание
+        assert t.decide("up", VK_SPACE, requested=False) is True  # закрылось
+        # всё чисто: дальше пробелы проходят как обычно
+        assert t.decide("down", VK_SPACE, requested=False) is False
+        assert t.decide("up", VK_SPACE, requested=False) is False

@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -285,9 +286,23 @@ class Runtime:
         #: последнее слово (VK) и признак «завершено пробелом»
         self._last_word_vks: list[int] | None = None
         self._last_word_spaced: bool = False
-        #: счётчик живых событий клавиатуры: AI-автозамена проверяет,
-        #: не продолжил ли пользователь печатать во время запроса к LLM
+        #: счётчик живых НАЖАТИЙ клавиатуры: AI-автозамена проверяет,
+        #: не продолжил ли пользователь печатать во время запроса к LLM.
+        #: Инкремент только на keydown: keyup пробела — пара к нажатию,
+        #: запустившему замену, и не означает «пользователь печатает»
+        #: (иначе AI-автозамена отменялась всегда ещё до ответа модели)
         self._input_seq: int = 0
+        #: single-flight AI-автозамены: одна фоновая задача и не более
+        #: одного «письма»-запроса (последнее слово вытесняет предыдущее).
+        #: Без этого каждое неизвестное слово плодило свой поток с
+        #: LLM-запросом до 30 с: десятки потоков давят на GIL, поток
+        #: LL-хука не успевает к клавишам, Windows снимает хук — ввод
+        #: «зависает» (#36)
+        self._ai_request_lock = threading.Lock()
+        self._ai_job_in_flight = False
+        self._ai_pending: tuple[str, Language, int] | None = None
+        #: пауза после сбоя LLM: не бомбардировать сервер (и себя потоками)
+        self._ai_fail_until = 0.0
         self._hook: KeyboardHook | None = None
 
     # --- сборка ---
@@ -514,7 +529,10 @@ class Runtime:
         с заменой (нет гонки «исходный пробел vs Backspace»)."""
         if injected:
             return False
-        self._input_seq += 1
+        # keydown — «живой ввод»: отпускание (keyup) пробела — пара к
+        # нажатию, запустившему автозамену, и отменой не считается
+        if kind == "down":
+            self._input_seq += 1
         # в приложениях-исключениях никаких вмешательств:
         # события идут в матчер (состояние не ломаем), но действия подавляем
         app_excluded = self._app_excluded()
@@ -621,6 +639,11 @@ class Runtime:
         typed_len = len(result.typed)
         text = result.replacement + " "
         target = result.target_lang if result.action == "convert" else None
+        # в редакторе после замены не то, что было в буфере: последующее
+        # Pause/Ctrl+Pause обязаны видеть реальное содержимое, иначе
+        # стирали неверное число символов по устаревшему слову
+        self._last_word_vks = None
+        self._last_word_spaced = False
         self._run_async(
             lambda: self._execute_autoreplace(typed_len, text, target)
         )
@@ -820,10 +843,17 @@ class Runtime:
         Слово неизвестно словарю текущего языка (возможна неверная
         раскладка или опечатка) — LLM предлагает исправление в фоне.
         Обычные слова не отправляются: лишние запросы и приватность.
+
+        Single-flight: параллельная LLM-задача одна; слова, пришедшие
+        во время её выполнения, вытесняют друг друга (выполняется
+        последнее) — поток на каждое неизвестное слово устраивал
+        наводнение фоновых запросов по 30 с и душил поток хука (#36).
         """
         assert self._detector is not None
         if self._ai_corrector is None or not self._ai_allowed():
             return
+        if time.monotonic() < self._ai_fail_until:
+            return  # пауза после сбоя: не дёргаем LLM на каждом пробеле
         lang = self._current_layout()
         if lang is None:
             return
@@ -834,34 +864,98 @@ class Runtime:
             return
         seq = self._input_seq
         logger.debug("AI-автозамена: слово неизвестно словарю (%d букв)", len(typed))
-        self._run_async(lambda: self._ai_autoreplace_job(typed, lang, seq))
+        with self._ai_request_lock:
+            if self._ai_job_in_flight:
+                # последняя просьба вытесняет предыдущую: слово и так
+                # набрано позже, ответ на старое уже никому не нужен
+                self._ai_pending = (typed, lang, seq)
+                return
+            self._ai_job_in_flight = True
+        try:
+            self._run_async(lambda: self._ai_autoreplace_job(typed, lang, seq))
+        except Exception:
+            # порт сломан: разблокировать очередь, не хороня фичу навсегда
+            logger.exception("run_async не смог запустить AI-автозамену")
+            with self._ai_request_lock:
+                self._ai_job_in_flight = False
+
+    #: пауза AI-автозамены после сбоя LLM (сервер недоступен/таймаут):
+    #: без неё каждый пробел над неизвестным словом плодил doomed-запрос
+    _AI_FAIL_BACKOFF_S: float = 60.0
+
+    def _note_ai_failure(self, detail: str) -> None:
+        """Зафиксировать сбой LLM: пауза перед следующей попыткой."""
+        self._ai_fail_until = time.monotonic() + self._AI_FAIL_BACKOFF_S
+        logger.warning(
+            "AI-автозамена приостановлена на %.0f с (сбой запроса: %s)",
+            self._AI_FAIL_BACKOFF_S,
+            detail,
+        )
+
+    def _drain_ai_request(self) -> tuple[str, Language, int] | None:
+        """Забрать следующее слово из почтового ящика.
+
+        Пусто — атомарно освободить single-flight слот: между чтением
+        ящика и финалом не остаётся окна «задача уже не работает, но
+        флаг занят — новый запрос ляжет в ящик навсегда».
+        """
+        with self._ai_request_lock:
+            item = self._ai_pending
+            self._ai_pending = None
+            if item is None:
+                self._ai_job_in_flight = False
+            return item
 
     def _ai_autoreplace_job(self, typed: str, lang: Language, seq: int) -> None:
-        """Фоновая замена слова через LLM (галочка «AI-автозамена»).
+        """Фоновая замена слова через LLM (single-flight, latest-wins).
 
         Слово и пробел уже у приложения: стираются оба, печатается
-        исправление с пробелом. Пользователь продолжил печатать во время
-        запроса (seq изменился) — замена отменяется.
+        исправление с пробелом. Пользователь продолжил печатать во
+        время запроса (seq изменился) — замена отменяется. Задача
+        дочитывает слова, накопившиеся пока она работала (почтовый
+        ящик), поэтому поток на каждое слово не нужен.
         """
-        fixed = self._ai_fix_word(typed)
-        if fixed is None:
-            return
-        if seq != self._input_seq:
-            logger.info("AI-автозамена отменена: пользователь продолжил печатать")
-            return
-        target = detect_language(fixed)
-        if target != lang:
-            self._ports.switch_layout(target)
-        self._ports.replace_word(len(typed) + 1, fixed + " ")
-        self._last_word_vks = None
-        logger.info("AI-автозамена: слово исправлено через LLM")
+        try:
+            while True:
+                if seq != self._input_seq:
+                    logger.info(
+                        "AI-автозамена отменена: пользователь продолжил печатать"
+                    )
+                else:
+                    fixed = self._ai_fix_word(
+                        typed, on_error=self._note_ai_failure
+                    )
+                    if fixed is not None and seq == self._input_seq:
+                        ok = self._ports.replace_word(len(typed) + 1, fixed + " ")
+                        if ok:
+                            self._last_word_vks = None
+                            # раскладка — только после успешной замены:
+                            # смена до неё переворачивала ввод посреди
+                            # слова и порождала «нераспознанные» слова (#36)
+                            target = detect_language(fixed)
+                            if target != lang:
+                                self._ports.switch_layout(target)
+                            logger.info("AI-автозамена: слово исправлено через LLM")
+                nxt = self._drain_ai_request()
+                if nxt is None:
+                    return
+                typed, lang, seq = nxt
+        except Exception:
+            logger.exception("AI-автозамена: сбой фоновой задачи")
+            with self._ai_request_lock:
+                self._ai_job_in_flight = False
+                self._ai_pending = None
 
-    def _ai_fix_word(self, typed: str) -> str | None:
+    def _ai_fix_word(
+        self, typed: str, *, on_error: Callable[[str], None] | None = None
+    ) -> str | None:
         """Исправить слово через LLM (раскладка + опечатки).
 
         None — менять нечего или ответ не похож на правку: пустой,
         многострочный, совпадает с исходником (регистронезависимо) или
-        аномально длинный (защита от бреда).
+        аномально длинный (защита от бреда). on_error вызывается при
+        сбое запроса: автозамена по пробелу включает паузу-предохранитель,
+        хоткей Ctrl+Pause — нет (пользователь сам решает, когда звать).
         """
         if self._ai_corrector is None:
             return None
@@ -872,10 +966,14 @@ class Runtime:
             )
         except AICorrectionError as exc:
             logger.warning("AI-автозамена не удалась: %s", exc)
+            if on_error is not None:
+                on_error(str(exc))
             return None
         fixed = clean_model_text(answer) or answer.strip()
         if not fixed or "\n" in fixed or "\r" in fixed:
-            logger.warning("AI-автозамена: ответ модели %s не слово (%r)", model, answer[:60])
+            logger.warning(
+                "AI-автозамена: ответ модели %s не слово (%r)", model, answer[:60]
+            )
             return None
         if fixed.lower() == typed.lower():
             return None

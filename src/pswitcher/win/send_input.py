@@ -324,13 +324,24 @@ def replace_word(char_count: int, new_text: str, *, delay_ms: float = 0) -> bool
     SendInput из потока хука блокирует ввод всей системы, пока
     инжектированные события не пройдут цепочку хуков, включая наш же
     занятый колбэк. Параллельные замены сериализуются (_replace_lock).
+
+    Отмена (живой ввод пользователя) проверяется ДО отправки Backspace:
+    сессия, пережившая очередь _replace_lock уже отменённой, обязана
+    уйти молча — иначе она стирала свежий ввод пользователя (#36).
+    Новая сессия вытесняет предыдущую: её отменяет, чтобы «призрак»
+    не продолжал печатать своё слово поверх чужого.
     """
     global _active
     session = ReplacementSession(expected_len=char_count, replacement=new_text)
     with _active_lock:
+        if _active is not None and _active is not session:
+            _active.cancel()  # вытеснена: слово уже неактуально
         _active = session
     try:
         with _replace_lock:
+            if session.is_cancelled():
+                logger.info("замена отменена до стирания (пользователь печатает)")
+                return False
             if char_count > 0:
                 send_backspaces(char_count)
             if session.is_cancelled():

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -40,10 +39,13 @@ class TestPortablePath:
         """Явный base_dir: config.json лежит в каталоге программы."""
         assert default_settings_path(base_dir=tmp_path) == tmp_path / CONFIG_FILENAME
 
-    def test_frozen_exe_dir_used(self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def test_frozen_exe_dir_used(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
         """onefile-сборка: каталог берётся из sys.executable, а не из _MEIPASS."""
         monkeypatch.setattr(sys, "frozen", True, raising=False)
-        monkeypatch.setattr(sys, "executable", str(tmp_path / "app" / "P_Switcher.exe"))
+        exe = tmp_path / "app" / "P_Switcher.exe"
+        monkeypatch.setattr(sys, "executable", str(exe))
         path = default_settings_path()
         assert path == tmp_path / "app" / CONFIG_FILENAME
 
@@ -53,12 +55,17 @@ class TestPortablePath:
 
 
 class TestLegacyMigration:
-    def test_old_settings_copied_to_config_json(self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def test_old_settings_copied_to_config_json(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
         """Прежний %APPDATA%/P_Switcher/settings.json переносится в config.json."""
         legacy_dir = tmp_path / "appdata" / LEGACY_SETTINGS_SUBDIR
         legacy_dir.mkdir(parents=True)
         legacy = legacy_dir / LEGACY_SETTINGS_FILENAME
-        legacy.write_text(json.dumps({"autoreplace_enabled": False, "min_word_len": 5}), encoding="utf-8")
+        legacy.write_text(
+            json.dumps({"autoreplace_enabled": False, "min_word_len": 5}),
+            encoding="utf-8",
+        )
         monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
 
         path = default_settings_path(base_dir=tmp_path / "program")
@@ -71,7 +78,9 @@ class TestLegacyMigration:
         # старый файл остаётся как резервная копия
         assert legacy.exists()
 
-    def test_no_migration_if_config_exists(self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def test_no_migration_if_config_exists(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
         """Существующий config.json не перезаписывается старыми настройками."""
         base = tmp_path / "program"
         base.mkdir()
@@ -87,7 +96,9 @@ class TestLegacyMigration:
         path = default_settings_path(base_dir=base)
         assert json.loads(path.read_text(encoding="utf-8"))["min_word_len"] == 3
 
-    def test_no_legacy_file_nothing_created(self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def test_no_legacy_file_nothing_created(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
         """Нет старого settings.json — миграция ничего не создаёт (файл появится при сохранении)."""
         monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
         path = default_settings_path(base_dir=tmp_path)
@@ -96,7 +107,9 @@ class TestLegacyMigration:
 
 
 class TestUnwritableFallback:
-    def test_fallback_to_appdata(self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def test_fallback_to_appdata(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
         """Каталог программы недоступен на запись — настройки в %APPDATA%/P_Switcher."""
         monkeypatch.setattr(runtime, "_dir_writable", lambda _dir: False)
         monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
@@ -128,7 +141,9 @@ class TestSaveRoundtrip:
         Settings(min_word_len=7).save(path)
         assert json.loads(path.read_text(encoding="utf-8"))["min_word_len"] == 7
 
-    def test_migrated_settings_load_back(self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def test_migrated_settings_load_back(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
         """Полный цикл: settings.json -> config.json -> Settings.load."""
         legacy_dir = tmp_path / "appdata" / LEGACY_SETTINGS_SUBDIR
         legacy_dir.mkdir(parents=True)

@@ -137,3 +137,99 @@ class TestReplaceWord:
         first.join(timeout=2.0)
         second.join(timeout=2.0)
         assert order == ["первая", "вторая"]
+
+    def test_superseded_session_stops_before_typing(self, monkeypatch) -> None:
+        """Новая сессия вытесняет активную: «призрак» не печатает своё слово.
+
+        Регрессия #38: вторая регистрация не отменяла первую —
+        продолжавшийся «призрак» мог допечатать своё слово поверх
+        ввода пользователя.
+        """
+        import threading
+
+        import pswitcher.win.send_input as si
+
+        bs_calls: list[int] = []
+        typed: list[str] = []
+        first_in_bs = threading.Event()
+        release_first = threading.Event()
+
+        def _fake_backspaces(count: int) -> int:
+            bs_calls.append(count)
+            if count == 3:  # первая сессия
+                first_in_bs.set()
+                assert release_first.wait(timeout=2.0)
+            return count * 2
+
+        monkeypatch.setattr(si, "send_backspaces", _fake_backspaces)
+        monkeypatch.setattr(si, "send_unicode", typed.append)
+
+        def _first() -> None:
+            si.replace_word(3, "aaa")
+
+        threading.Thread(target=_first, daemon=True).start()
+        assert first_in_bs.wait(timeout=2.0)  # первая внутри критической секции
+
+        # вторая регистрируется, пока первая работает: первая вытеснена
+        second_done = threading.Event()
+
+        def _second() -> None:
+            si.replace_word(2, "bb")
+            second_done.set()
+
+        threading.Thread(target=_second, daemon=True).start()
+        time.sleep(0.05)
+        release_first.set()
+        assert second_done.wait(timeout=2.0)
+        assert typed == ["bb"]  # первая отменена и НЕ напечатала «aaa»
+
+    def test_cancelled_while_queued_sends_nothing(self, monkeypatch) -> None:
+        """Сессия, отменённая ДО входа в критическую секцию, молчит.
+
+        Регрессия #38: Backspace отправлялись раньше проверки отмены —
+        сессия, пережившая очередь _replace_lock уже отменённой,
+        стирала свежий ввод пользователя.
+        """
+        import threading
+
+        import pswitcher.win.send_input as si
+
+        bs_calls: list[int] = []
+        typed: list[str] = []
+        first_in_bs = threading.Event()
+        release_first = threading.Event()
+
+        def _fake_backspaces(count: int) -> int:
+            bs_calls.append(count)
+            if count == 3:
+                first_in_bs.set()
+                assert release_first.wait(timeout=2.0)
+            return count * 2
+
+        monkeypatch.setattr(si, "send_backspaces", _fake_backspaces)
+        monkeypatch.setattr(si, "send_unicode", typed.append)
+
+        def _first() -> None:
+            assert si.replace_word(3, "aaa") is False
+
+        threading.Thread(target=_first, daemon=True).start()
+        assert first_in_bs.wait(timeout=2.0)
+
+        second_done = threading.Event()
+
+        def _second() -> None:
+            ok = si.replace_word(2, "bb")
+            assert ok is False
+            second_done.set()
+
+        second = threading.Thread(target=_second, daemon=True)
+        second.start()
+        time.sleep(0.05)  # вторая зарегистрировалась и ждёт в очереди
+        # живое нажатие пользователя: хук отменяет активную (= вторую) сессию
+        si.cancel_active_replacement()
+        release_first.set()
+        assert second_done.wait(timeout=2.0)
+        second.join(timeout=2.0)
+        # вторая сессия отменена ДО Backspace: стёрто только слово первой
+        assert bs_calls == [3]
+        assert typed == []

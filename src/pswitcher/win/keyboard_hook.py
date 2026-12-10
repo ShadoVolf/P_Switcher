@@ -251,12 +251,23 @@ class SpaceSwallowTracker:
         self._await_space_up = False
 
     def decide(self, kind: EventKind, vk: int, requested: bool) -> bool:
-        """Проглотить ли событие: запрошено хуком (requested) или это keyup
-        пробела, чей keydown уже был проглочен."""
-        if kind == "up" and vk == VK_SPACE and self._await_space_up:
-            self._await_space_up = False
+        """Проглотить ли событие: запрошено хуком (requested) или это
+        keyup пробела, чей keydown уже был проглочен.
+
+        Пока ждём парный keyup, проглатываются и autorepeat-keydown
+        удержанного пробела: приложение не должно получить повторы
+        «съеденного» нажатия, а то, что видело keydown без первого
+        нажатия и без keyup, ломает вводу состояние (клавиша «залипла»).
+        Потерянный keyup (перевешивание хука системой) самолечится
+        первым же следующим пробелом: его keyup закроет ожидание.
+        """
+        if vk != VK_SPACE:
+            return requested
+        if self._await_space_up:
+            if kind == "up":
+                self._await_space_up = False
             return True
-        if requested and kind == "down" and vk == VK_SPACE:
+        if requested and kind == "down":
             self._await_space_up = True
         return requested
 
