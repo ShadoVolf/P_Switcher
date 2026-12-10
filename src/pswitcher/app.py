@@ -112,6 +112,7 @@ def _run_gui(runtime: Runtime) -> int:
     from pswitcher.ui.confirmation import ConfirmationDialog
     from pswitcher.ui.connections_dialog import ConnectionsDialog
     from pswitcher.ui.settings_dialog import SettingsDialog
+    from pswitcher.ui.translate_menu import TranslateMenuController
     from pswitcher.ui.tray import TrayIcon
     from pswitcher.win.clipboard import ClipboardHistory
 
@@ -222,6 +223,23 @@ def _run_gui(runtime: Runtime) -> int:
     runtime.set_state_listener(tray.update_state)
     tray.start()
 
+    # меню перевода по правой кнопке мыши (у курсора); хук мыши живёт,
+    # пока жив GUI: клики без выделения проходят в приложение как обычно
+    translate_menu = TranslateMenuController(runtime)
+    mouse_hook = None
+    if sys.platform == "win32":
+        from pswitcher.win.mouse_hook import MouseHook
+
+        try:
+            mouse_hook = MouseHook(
+                lambda event: translate_menu.on_right_down(
+                    event.x, event.y, event.ctrl
+                )
+            )
+            mouse_hook.start()
+        except RuntimeError as exc:
+            logger.warning("mouse-хук не запущен, меню ПКМ недоступно: %s", exc)
+
     # опрос буфера обмена: новые копирования попадают в историю
     poll = QTimer()
     poll.setInterval(1200)
@@ -230,6 +248,8 @@ def _run_gui(runtime: Runtime) -> int:
 
     code = app.exec()
     poll.stop()
+    if mouse_hook is not None:
+        mouse_hook.stop()
     runtime.stop()
     return code
 

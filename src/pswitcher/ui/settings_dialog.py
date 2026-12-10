@@ -292,6 +292,27 @@ class SettingsDialog(QDialog):
                 ("en", "ru", "auto").index(target)
             )
         group_layout.addRow("Переводить:", self._translate_target_combo)
+
+        self._right_click_combo = QComboBox()
+        for value, label in (
+            ("off", "выключено"),
+            ("ctrl_right", "Ctrl + правая кнопка мыши"),
+            ("right", "правая кнопка мыши (по выделенному тексту)"),
+        ):
+            self._right_click_combo.addItem(label, value)
+        mode = self._settings.translate.right_click
+        if mode in ("off", "ctrl_right", "right"):
+            self._right_click_combo.setCurrentIndex(
+                ("off", "ctrl_right", "right").index(mode)
+            )
+        self._right_click_combo.setToolTip(
+            "При включении правый клик по выделенному тексту открывает "
+            "меню перевода вместо обычного контекстного меню приложения "
+            "(пункт «Системное меню» возвращает его). Работает при "
+            "настроенном AI-подключении."
+        )
+        group_layout.addRow("Меню по правой кнопке:", self._right_click_combo)
+
         hotkey = self._settings.hotkeys.translate_selection or "не назначен"
         note = QLabel(
             f"Горячая клавиша: {hotkey} (меняется на вкладке «Горячие "
@@ -745,7 +766,8 @@ class SettingsDialog(QDialog):
             language=self._lang_combo.currentData() or "auto",
         )
         translate = TranslateSettings(
-            target_lang=self._translate_target_combo.currentData() or "en"
+            target_lang=self._translate_target_combo.currentData() or "en",
+            right_click=self._right_click_combo.currentData() or "off",
         )
         network = NetworkSettings(
             local_network_only=self._local_only_check.isChecked()

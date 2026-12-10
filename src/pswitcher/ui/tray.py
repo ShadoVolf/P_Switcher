@@ -200,7 +200,11 @@ class TrayIcon(QSystemTrayIcon):
         self._menu.addAction(typos)
 
         translate = QAction("Перевод выделенного (LLM)", self._menu)
-        translate.triggered.connect(self._runtime.translate_selection)
+        # пункт трея = хоткею Ctrl+Alt+T: направление из настроек,
+        # сетевой запрос уходит в фон (не блокирует меню)
+        translate.triggered.connect(
+            lambda: self._runtime.translate_selection()
+        )
         self._menu.addAction(translate)
 
         last_word = self._runtime.last_word()

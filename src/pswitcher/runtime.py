@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -84,6 +85,11 @@ class RuntimePorts:
     show_confirmation: Callable[[str, list[EditSpan], bool], None] | None = None
     #: открыть окно буфера обмена и шаблонов (асинхронно, из потока хука)
     show_clipboard: Callable[[], None] | None = None
+    #: выполнить сетевое действие вне потока хука (поток-демон).
+    #: LLM-запросы длятся секундами: синхронный вызов из LL-хука приводит
+    #: к его снятию системой (LowLevelHooksTimeout) и задержке ввода.
+    #: None — выполнять в текущем потоке (консольный режим, тесты)
+    run_async: Callable[[Callable[[], None]], None] | None = None
 
 
 def get_foreground_layout_process() -> Callable[[], str | None]:
@@ -426,6 +432,37 @@ class Runtime:
 
     # --- действия ---
 
+    # --- меню по правой кнопке мыши ---
+
+    def should_take_right_click(self, ctrl_held: bool) -> bool:
+        """Решение для mouse-хука: перехватить правый клик (True).
+
+        Вызывается синхронно в потоке хука — только чтение настроек
+        из памяти, никакого GUI и сети. Условия: режим ПКМ разрешает
+        («любая ПКМ» или Ctrl+ПКМ при зажатом Ctrl), AI-подключение
+        настроено и разрешено сетевой политикой, автозамена-UI не занят
+        модальным окном, активное окно не приложение-исключение.
+        """
+        mode = self.settings.translate.right_click
+        if mode == "off":
+            return False
+        if mode == "ctrl_right" and not ctrl_held:
+            return False
+        if self._ai_corrector is None or not self._ai_allowed():
+            return False
+        return not (self._ui_busy or self._app_excluded())
+
+    def copy_selection_text(self) -> str | None:
+        """Прочитать выделение (Ctrl+C; буфер восстанавливается).
+
+        Публичный вход для меню перевода по ПКМ: проверка выделения
+        до показа меню. Может занять ~300 мс — вызывать в фоне.
+        """
+        try:
+            return self._ports.copy_selection()
+        except RuntimeError:
+            return None
+
     def _current_layout(self) -> Language | None:
         try:
             return self._ports.get_current_layout()
@@ -462,7 +499,28 @@ class Runtime:
         self._save_settings()
         logger.info("активен AI-профиль: %s", name)
 
+    #: действия с сетевым запросом (LLM/онлайн-проверка): выполняются
+    #: в фоне через порт run_async, чтобы не блокировать поток хука
+    _ASYNC_ACTIONS = frozenset(
+        {"ai_correct", "check_spelling", "translate_selection"}
+    )
+
     def _fire_action(self, action: str) -> None:
+        if action in self._ASYNC_ACTIONS:
+            self._run_async(lambda: self._fire_action_sync(action))
+            return
+        self._fire_action_sync(action)
+
+    def _run_async(self, job: Callable[[], None]) -> None:
+        """Сетевое действие вне потока хука (порт подменяется в тестах)."""
+        runner = self._ports.run_async
+        if runner is not None:
+            runner(job)
+        else:
+            # консольный режим / тесты без порта: отдельный поток-демон
+            threading.Thread(target=job, daemon=True).start()
+
+    def _fire_action_sync(self, action: str) -> None:
         template_name = parse_template_action(action)
         if template_name is not None:
             self.insert_template(template_name)
@@ -482,7 +540,7 @@ class Runtime:
         elif action == "ai_correct":
             self.ai_correct()
         elif action == "translate_selection":
-            self.translate_selection()
+            self.translate_selection(_async=False)
         elif action == "clipboard_window":
             if self._ports.show_clipboard is not None:
                 self._ports.show_clipboard()
@@ -642,14 +700,22 @@ class Runtime:
             return
         self._ports.paste_text(correction.corrected)
 
-    def translate_selection(self) -> None:
-        """Ctrl+Alt+T: перевод выделенного текста через LLM.
+    def translate_selection(
+        self, target: str | None = None, *, _async: bool = True
+    ) -> None:
+        """Перевод выделенного текста через LLM (Ctrl+Alt+T, меню, ПКМ).
 
-        Направление — из настроек (на английский / на русский /
-        автоматически: противоположный исходному). Без выделения
-        переводится последнее набранное слово. Перевод вставляется
-        вместо текста.
+        Направление: аргумент target (en/ru/auto — пункты меню перевода)
+        или настройка translate.target_lang; «auto» — противоположный
+        исходному. Без выделения переводится последнее набранное слово.
+        Перевод вставляется вместо выделенного текста.
+
+        _async=False вызывает сетевой запрос синхронно (прямой вызов из
+        фонового потока меню); хоткей и tray идут через run_async.
         """
+        if _async:
+            self._run_async(lambda: self.translate_selection(target, _async=False))
+            return
         if self._ai_corrector is None:
             logger.debug("translate_selection: AI не настроен")
             return
@@ -665,10 +731,11 @@ class Runtime:
             logger.debug("translate_selection: текста нет")
             return
         translator = AITranslator(self._ai_corrector)
+        direction = target if target in ("en", "ru", "auto") else (
+            self.settings.translate.target_lang
+        )
         try:
-            result = translator.translate(
-                text, self.settings.translate.target_lang
-            )
+            result = translator.translate(text, direction)
         except AICorrectionError as exc:
             logger.warning("перевод не удался: %s", exc)
             return

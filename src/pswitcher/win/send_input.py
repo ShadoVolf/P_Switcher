@@ -21,9 +21,12 @@ logger = logging.getLogger(__name__)
 
 # --- constants ---
 INPUT_KEYBOARD = 1
+INPUT_MOUSE = 0
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 KEYEVENTF_EXTENDEDKEY = 0x0001
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
 
 VK_BACK = 0x08
 VK_SHIFT = 0x10
@@ -107,6 +110,22 @@ def _kb_input(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
     return inp
 
 
+def _mouse_input(flags: int) -> INPUT:
+    """Одно событие мыши (dx/dy игнорируются — абсолютная позиция не задаётся,
+    MOUSEEVENTF_RIGHTDOWN/UP идут в текущей позиции курсора)."""
+    inp = INPUT()
+    inp.type = INPUT_MOUSE
+    inp.mi = MOUSEINPUT(
+        dx=0,
+        dy=0,
+        mouseData=0,
+        dwFlags=flags,
+        time=0,
+        dwExtraInfo=INJECTED_MARKER,
+    )
+    return inp
+
+
 def _send(inputs: list[INPUT]) -> int:
     _require_win32()
     n = len(inputs)
@@ -165,6 +184,21 @@ def send_combo(*vks: int) -> int:
     events: list[INPUT] = [_kb_input(vk=vk) for vk in vks]
     for vk in reversed(vks):
         events.append(_kb_input(vk=vk, flags=KEYEVENTF_KEYUP))
+    return _send(events)
+
+
+def send_right_click() -> int:
+    """Синтетический клик правой кнопкой в текущей позиции курсора.
+
+    Помечен INJECTED_MARKER: mouse-хук его игнорирует (не зацикливается).
+    Нужен, когда меню перевода по ПКМ отменено (выделения не оказалось):
+    повторная отправка клика открывает нативное меню приложения.
+    """
+    _require_win32()
+    events = [
+        _mouse_input(MOUSEEVENTF_RIGHTDOWN),
+        _mouse_input(MOUSEEVENTF_RIGHTUP),
+    ]
     return _send(events)
 
 

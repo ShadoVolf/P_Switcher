@@ -144,6 +144,9 @@ class TranslateSettings:
 
     #: целевой язык: en | ru | auto (авто — противоположный исходному)
     target_lang: str = "en"
+    #: меню перевода по правой кнопке мыши:
+    #: off — выключено; ctrl_right — Ctrl+ПКМ; right — любая ПКМ
+    right_click: str = "off"
 
 
 @dataclasses.dataclass
@@ -217,6 +220,13 @@ class Settings:
                     target = value.get("target_lang")
                     if isinstance(target, str) and target in ("auto", "ru", "en"):
                         tr.target_lang = target
+                    right_click = value.get("right_click")
+                    if isinstance(right_click, str) and right_click in (
+                        "off",
+                        "ctrl_right",
+                        "right",
+                    ):
+                        tr.right_click = right_click
                     settings.translate = tr
             elif field.name == "network":
                 # секция — словарь; не-словарь игнорируется (тип: NetworkSettings)
