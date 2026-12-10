@@ -31,7 +31,7 @@ p-switcher = "pswitcher.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pswitcher = ["core/data/*.txt"]
+pswitcher = ["core/data/*.txt", "core/data/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

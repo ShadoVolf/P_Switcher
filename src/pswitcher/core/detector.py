@@ -21,6 +21,10 @@ Decision = Literal["keep", "convert"]
 
 _DATA_FILES: dict[Language, str] = {"en": "en.txt", "ru": "ru.txt"}
 
+#: расширенные словари (FrequencyWords, частота >= 100; см. data/SOURCES.md);
+#: файлы необязательны — отсутствие не ошибка, базовые слова важнее
+_EXTRA_FILES: dict[Language, str] = {"en": "en_extra.txt", "ru": "ru_extra.txt"}
+
 
 def parse_frequency_text(text: str) -> dict[str, int]:
     """Разобрать текст формата '<слово> <частота>' (одна строка -- одно слово)."""
@@ -34,14 +38,29 @@ def parse_frequency_text(text: str) -> dict[str, int]:
 
 
 def load_bundled_frequencies(language: Language) -> dict[str, int]:
-    """Загрузить встроенный частотный словарь языка из пакета."""
+    """Загрузить встроенный частотный словарь языка из пакета.
+
+    Базовый словарь (топ-50k OpenSubtitles) дополняется расширенным
+    (en_extra.txt / ru_extra.txt), если тот есть в пакете; слово,
+    встречающееся в обоих, получает максимум частот.
+    """
     name = _DATA_FILES[language]
     text = (
         resources.files("pswitcher")
         .joinpath("core/data/" + name)
         .read_text(encoding="utf-8")
     )
-    return parse_frequency_text(text)
+    frequencies = parse_frequency_text(text)
+
+    extra_name = _EXTRA_FILES[language]
+    extra_path = resources.files("pswitcher").joinpath("core/data/" + extra_name)
+    if extra_path.is_file():
+        extra = parse_frequency_text(
+            extra_path.read_text(encoding="utf-8")
+        )
+        for word, count in extra.items():
+            frequencies[word] = max(frequencies.get(word, 0), count)
+    return frequencies
 
 
 def merge_user_frequencies(
