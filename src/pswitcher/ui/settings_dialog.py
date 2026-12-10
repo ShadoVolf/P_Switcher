@@ -277,8 +277,21 @@ class SettingsDialog(QDialog):
     def _build_translate_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        group = QGroupBox("Перевод выделенного текста через LLM")
+        group = QGroupBox("Смена языка текста через LLM (перевод)")
         group_layout = QFormLayout(group)
+
+        self._translate_enabled_check = QCheckBox(
+            "Включить смену языка текста через LLM"
+        )
+        self._translate_enabled_check.setChecked(self._settings.translate.enabled)
+        self._translate_enabled_check.setToolTip(
+            "Перевод выделенного текста (или последнего слова) через "
+            "активное AI-подключение: хоткей, меню по правой кнопке мыши "
+            "и пункт меню трея. Выключено — перевод не запускается, "
+            "текст никуда не отправляется."
+        )
+        group_layout.addRow("", self._translate_enabled_check)
+
         self._translate_target_combo = QComboBox()
         for value, label in (
             ("en", "на английский"),
@@ -409,6 +422,17 @@ class SettingsDialog(QDialog):
         self._proxy_edit = QLineEdit()
         self._proxy_edit.setPlaceholderText("http://… или socks5://…, пусто — без прокси")
         form.addRow("Прокси:", self._proxy_edit)
+        self._log_prompts_check = QCheckBox(
+            "Логировать запросы к LLM (промпты и ответы в консоль)"
+        )
+        self._log_prompts_check.setChecked(self._settings.ai.log_prompts)
+        self._log_prompts_check.setToolTip(
+            "В лог/консоль пишутся отправленные данные (system- и "
+            "user-промпт) и ответ модели — удобно проверять промпт, "
+            "который получает LLM. В windowed-exe без консоли вывода "
+            "нет; текст запроса виден в логе, когда галочка включена."
+        )
+        form.addRow("", self._log_prompts_check)
         test_btn = QPushButton("Проверить подключение")
         test_btn.clicked.connect(self._test_connection)
         form.addRow("", test_btn)
@@ -766,6 +790,7 @@ class SettingsDialog(QDialog):
             language=self._lang_combo.currentData() or "auto",
         )
         translate = TranslateSettings(
+            enabled=self._translate_enabled_check.isChecked(),
             target_lang=self._translate_target_combo.currentData() or "en",
             right_click=self._right_click_combo.currentData() or "off",
         )
@@ -777,6 +802,7 @@ class SettingsDialog(QDialog):
             profiles=[_clone_profile(p) for p in self._profiles],
             active_profile=self._active_profile,
             max_edits_warning=self._settings.ai.max_edits_warning,
+            log_prompts=self._log_prompts_check.isChecked(),
         )
         # шаблоны: валидация хоткеев и общий конфликт-чек с действиями
         self._stash_current_template()

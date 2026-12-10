@@ -121,6 +121,8 @@ class AISettings:
     active_profile: str = "Ollama"
     #: предупреждение при числе правок >= порога
     max_edits_warning: int = 10
+    #: писать отправленные промпты и ответы LLM в лог/консоль
+    log_prompts: bool = True
 
     def active(self) -> AIProfileSettings | None:
         for profile in self.profiles:
@@ -140,8 +142,12 @@ class NetworkSettings:
 
 @dataclasses.dataclass
 class TranslateSettings:
-    """Настройки перевода выделенного текста через LLM."""
+    """Настройки смены языка текста через LLM (перевода)."""
 
+    #: фича включена галочкой в настройках: хоткей Ctrl+Alt+T, меню
+    #: перевода по ПКМ и перевод последнего слова работают;
+    #: False — смена языка текста через LLM полностью выключена
+    enabled: bool = True
     #: целевой язык: en | ru | auto (авто — противоположный исходному)
     target_lang: str = "en"
     #: меню перевода по правой кнопке мыши:
@@ -217,6 +223,9 @@ class Settings:
                 # секция — словарь; не-словарь игнорируется (тип: TranslateSettings)
                 if isinstance(value, dict):
                     tr = TranslateSettings()
+                    enabled = value.get("enabled")
+                    if isinstance(enabled, bool):
+                        tr.enabled = enabled
                     target = value.get("target_lang")
                     if isinstance(target, str) and target in ("auto", "ru", "en"):
                         tr.target_lang = target
@@ -244,6 +253,9 @@ class Settings:
                 warn = value.get("max_edits_warning")
                 if isinstance(warn, int) and not isinstance(warn, bool):
                     ai.max_edits_warning = warn
+                log_prompts = value.get("log_prompts")
+                if isinstance(log_prompts, bool):
+                    ai.log_prompts = log_prompts
                 profiles = value.get("profiles")
                 if isinstance(profiles, list):
                     parsed: list[AIProfileSettings] = []

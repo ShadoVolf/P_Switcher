@@ -11,6 +11,11 @@
 настройках); расшифровываются в памяти при запросе. Прокси HTTP/SOCKS5
 и таймауты — на профиль. Проверка подключения — из настроек.
 
+Режим log_prompts: отправленные промпты и ответы моделей пишутся
+в лог/консоль (logger.info) — «отправленные данные и полученный ответ»;
+включается галочкой в настройках (AISettings.log_prompts), закрывает
+задачу «проверь промпт, который получает LLM».
+
 Ctrl+Shift+F: проверка выделенного текста; результат — дифф правок
 для окна подтверждения, с предупреждением при слишком многих правках.
 """
@@ -149,11 +154,14 @@ class AICorrector:
         key_protector: KeyProtector | None = None,
         max_edits_warning: int = 10,
         transport: httpx.BaseTransport | None = None,
+        log_prompts: bool = False,
     ) -> None:
         self.profile = profile
         self._key_protector = key_protector
         self.max_edits_warning = max_edits_warning
         self._transport = transport
+        #: писать отправленные промпты и ответы моделей в лог/консоль
+        self.log_prompts = log_prompts
 
     def _client(self, proxy: str | None) -> httpx.Client:
         return httpx.Client(
@@ -175,8 +183,18 @@ class AICorrector:
     def _request_one(self, model: str, system_prompt: str, user_prompt: str) -> str:
         """Один запрос к модели; возвращает текст ответа.
 
+        При log_prompts отправленные данные и ответ выводятся в лог
+        (консоль): system-промпт, user-промпт и текст ответа модели.
         Поднимает AICorrectionError при сетевой ошибке или пустом ответе.
         """
+        if self.log_prompts:
+            logger.info(
+                "LLM → %s %s: system=%r user=%r",
+                self.profile.name,
+                model,
+                system_prompt,
+                user_prompt,
+            )
         payload = {
             "model": model,
             "temperature": 0,
@@ -193,7 +211,16 @@ class AICorrector:
         try:
             content = str(data["choices"][0]["message"]["content"]).strip()
         except (KeyError, IndexError, TypeError) as exc:
+            if self.log_prompts:
+                logger.info(
+                    "LLM ← %s %s: неожиданный формат ответа %r",
+                    self.profile.name,
+                    model,
+                    data,
+                )
             raise AICorrectionError(f"{model}: неожиданный формат ответа") from exc
+        if self.log_prompts:
+            logger.info("LLM ← %s %s: %r", self.profile.name, model, content)
         if not content:
             raise AICorrectionError(f"{model}: пустой ответ")
         return content

@@ -9,6 +9,7 @@ from pswitcher.win.keyboard_hook import (
     VK_SHIFT,
     VK_SPACE,
     KeyboardHook,
+    SpaceSwallowTracker,
     WordBuffer,
 )
 
@@ -124,3 +125,51 @@ class TestFeedBuffer:
         hook = self._hook()
         assert hook._feed_buffer("up", VK_RETURN) is None
         assert hook.buffer.length == 0
+
+
+class TestSpaceSwallowTracker:
+    """Проглатывание пробела-инициатора автозамены (#24).
+
+    Keydown пробела, запустивший замену, не отдаётся приложению; парный
+    keyup тоже проглатывается, чтобы не пришёл «сиротский» WM_KEYUP.
+    """
+
+    def _tracker(self) -> SpaceSwallowTracker:
+        return SpaceSwallowTracker()
+
+    def test_requested_swallow_passes_through(self) -> None:
+        assert self._tracker().decide("down", VK_SPACE, requested=True) is True
+
+    def test_not_requested_passes_through(self) -> None:
+        assert self._tracker().decide("down", VK_SPACE, requested=False) is False
+
+    def test_paired_space_up_swallowed(self) -> None:
+        t = self._tracker()
+        assert t.decide("down", VK_SPACE, requested=True) is True
+        # keyup без запроса — проглочен, потому что keydown был проглочен
+        assert t.decide("up", VK_SPACE, requested=False) is True
+        # ровно один раз: следующий keyup проходит как обычно
+        assert t.decide("up", VK_SPACE, requested=False) is False
+
+    def test_other_keys_unaffected(self) -> None:
+        t = self._tracker()
+        assert t.decide("down", VK_SPACE, requested=True) is True
+        # чужие клавиши не глотаются и не сбрасывают ожидание keyup
+        assert t.decide("down", 0x41, requested=False) is False
+        assert t.decide("up", 0x41, requested=False) is False
+        assert t.decide("up", VK_RETURN, requested=False) is False
+        assert t.decide("up", VK_SPACE, requested=False) is True
+
+    def test_requested_non_space_not_tracked(self) -> None:
+        # запрошенное проглатывание чужой клавиши не включает ожидание keyup
+        t = self._tracker()
+        assert t.decide("down", VK_RETURN, requested=True) is True
+        assert t.decide("up", VK_RETURN, requested=False) is False
+
+    def test_typing_after_swallowed_space(self) -> None:
+        """Печать сразу после проглоченного пробела: keyup ждёт своё."""
+        t = self._tracker()
+        t.decide("down", VK_SPACE, requested=True)
+        t.decide("down", 0x47, requested=False)
+        t.decide("up", 0x47, requested=False)
+        assert t.decide("up", VK_SPACE, requested=False) is True

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import time
 
 import httpx
@@ -19,6 +20,7 @@ from pswitcher.core.ai import (
 )
 from pswitcher.core.settings import AIProfileSettings, Settings
 from pswitcher.core.textops import compute_edits
+from pswitcher.runtime import Runtime, RuntimePorts
 
 
 class FakeProtector:
@@ -311,3 +313,75 @@ class TestDPAPI:
         blob = protect(b"sk-secret")
         assert b"sk-secret" not in blob
         assert unprotect(blob) == b"sk-secret"
+
+
+class TestLogPrompts:
+    """Логирование промптов LLM (#26): отправленные данные и ответ в консоль."""
+
+    def _corrector(self, handler, log_prompts: bool) -> AICorrector:
+        transport = httpx.MockTransport(handler)
+        return AICorrector(
+            _profile(),
+            key_protector=FakeProtector(),
+            transport=transport,
+            log_prompts=log_prompts,
+        )
+
+    def test_prompts_and_answer_logged_when_enabled(self, caplog) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return _chat_response("привет мир")
+
+        with caplog.at_level(logging.INFO, logger="pswitcher.core.ai"):
+            self._corrector(handler, log_prompts=True).check("превет мир", "ru")
+        assert "LLM →" in caplog.text
+        # отправленные данные: system- и user-промпт целиком
+        assert "system=" in caplog.text
+        assert "Ты корректор текста" in caplog.text
+        assert "user=" in caplog.text
+        assert "превет мир" in caplog.text
+        # полученный от LLM ответ
+        assert "LLM ←" in caplog.text
+        assert "привет мир" in caplog.text
+
+    def test_prompts_not_logged_when_disabled(self, caplog) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return _chat_response("привет")
+
+        with caplog.at_level(logging.INFO, logger="pswitcher.core.ai"):
+            self._corrector(handler, log_prompts=False).check("превет", "ru")
+        assert "LLM →" not in caplog.text
+        assert "LLM ←" not in caplog.text
+        assert "превет" not in caplog.text
+
+    def test_off_by_default_in_direct_construction(self) -> None:
+        # прямой конструктор молчит (совместимость со старым поведением);
+        # включается из настроек: AISettings.log_prompts
+        assert not AICorrector(_profile()).log_prompts
+        assert Settings().ai.log_prompts is True
+
+    def test_runtime_passes_flag_to_corrector(self) -> None:
+        settings = Settings()
+        settings.ai.log_prompts = False
+        runtime = Runtime(settings, ports=FakeRuntimePorts())
+        assert runtime.ai_corrector is not None
+        assert runtime.ai_corrector.log_prompts is False
+
+    def test_settings_roundtrip(self) -> None:
+        s = Settings()
+        s.ai.log_prompts = False
+        restored = Settings.from_dict(s.to_dict())
+        assert restored.ai.log_prompts is False
+        assert restored == s
+
+
+def FakeRuntimePorts() -> RuntimePorts:
+    """Порты-заглушки для сборки Runtime с настройками AI."""
+
+    return RuntimePorts(
+        switch_layout=lambda lang: True,
+        get_current_layout=lambda: "en",
+        replace_word=lambda count, text: True,
+        copy_selection=lambda: None,
+        paste_text=lambda text: True,
+        get_foreground_process=lambda: None,
+    )

@@ -290,6 +290,7 @@ class Runtime:
             profile,
             key_protector=protector,
             max_edits_warning=self.settings.ai.max_edits_warning,
+            log_prompts=self.settings.ai.log_prompts,
         )
 
     def apply_settings(self, settings: Settings) -> None:
@@ -404,10 +405,14 @@ class Runtime:
         *,
         injected: bool = False,
         word_vks: list[int] | None = None,
-    ) -> None:
-        """Обработать событие клавиатуры (вызывается из колбэка хука)."""
+    ) -> bool:
+        """Обработать событие клавиатуры (вызывается из колбэка хука).
+
+        Возврат True — событие проглотить: пробел, запустивший автозамену,
+        не доходит до приложения, завершающий пробел печатается вместе
+        с заменой (нет гонки «исходный пробел vs Backspace»)."""
         if injected:
-            return
+            return False
         # в приложениях-исключениях никаких вмешательств:
         # события идут в матчер (состояние не ломаем), но действия подавляем
         app_excluded = self._app_excluded()
@@ -416,6 +421,7 @@ class Runtime:
             self._last_word_vks = list(word_vks)
             self._last_word_spaced = vk == VK_SPACE
 
+        swallow = False
         if (
             self.settings.autoreplace_enabled
             and not app_excluded
@@ -424,11 +430,12 @@ class Runtime:
             and vk == VK_SPACE
             and word_vks
         ):
-            self._autoreplace_word(word_vks)
+            swallow = self._autoreplace_word(word_vks)
 
         action = self._matcher.on_key(kind, vk)
         if action and not app_excluded and not self._ui_busy:
             self._fire_action(action)
+        return swallow
 
     # --- действия ---
 
@@ -438,11 +445,14 @@ class Runtime:
         """Решение для mouse-хука: перехватить правый клик (True).
 
         Вызывается синхронно в потоке хука — только чтение настроек
-        из памяти, никакого GUI и сети. Условия: режим ПКМ разрешает
-        («любая ПКМ» или Ctrl+ПКМ при зажатом Ctrl), AI-подключение
-        настроено и разрешено сетевой политикой, автозамена-UI не занят
-        модальным окном, активное окно не приложение-исключение.
+        из памяти, никакого GUI и сети. Условия: смена языка текста
+        через LLM включена галочкой, режим ПКМ разрешает («любая ПКМ»
+        или Ctrl+ПКМ при зажатом Ctrl), AI-подключение настроено
+        и разрешено сетевой политикой, автозамена-UI не занят модальным
+        окном, активное окно не приложение-исключение.
         """
+        if not self.settings.translate.enabled:
+            return False
         mode = self.settings.translate.right_click
         if mode == "off":
             return False
@@ -469,21 +479,31 @@ class Runtime:
         except RuntimeError:
             return None
 
-    def _autoreplace_word(self, word_vks: list[int]) -> None:
+    def _autoreplace_word(self, word_vks: list[int]) -> bool:
+        """Заменить слово по пробелу-инициатору; True — пробел проглотить.
+
+        Пробел, запустивший замену, не отдаётся приложению (хук его съедает
+        по возврату True): стираем ровно слово, печатаем замену с завершающим
+        пробелом. Гонка «исходный пробел доставляется до/после инжектированных
+        Backspace» исчезает — пробел приходит только от нас, ровно один.
+        """
         assert self._autoreplace is not None
         lang = self._current_layout()
         if lang is None:
-            return
+            return False
         result = self._autoreplace.evaluate(word_vks, lang)
         if result.action == "none" or result.replacement is None:
-            return
-        # стереть слово и завершивший его пробел, напечатать замену и пробел
-        ok = self._ports.replace_word(len(result.typed) + 1, result.replacement + " ")
+            return False
+        # стереть только слово (пробел-инициатор проглочен),
+        # напечатать замену и пробел
+        ok = self._ports.replace_word(len(result.typed), result.replacement + " ")
         if not ok:
             logger.debug("автозамена отменена пользователем (%d символов)", len(result.typed))
-            return
+            # пробел всё равно уже проглочен — True
+            return True
         if result.action == "convert" and result.target_lang is not None:
             self._ports.switch_layout(result.target_lang)
+        return True
 
     def set_active_ai_profile(self, name: str) -> None:
         """Быстрое переключение AI-профиля (из трея/хоткеем).
@@ -703,7 +723,10 @@ class Runtime:
     def translate_selection(
         self, target: str | None = None, *, _async: bool = True
     ) -> None:
-        """Перевод выделенного текста через LLM (Ctrl+Alt+T, меню, ПКМ).
+        """Смена языка текста через LLM: перевод выделенного (Ctrl+Alt+T, меню, ПКМ).
+
+        Включается галочкой «смена языка текста через LLM» в настройках
+        (translate.enabled); при выключенной галочке — тихий выход.
 
         Направление: аргумент target (en/ru/auto — пункты меню перевода)
         или настройка translate.target_lang; «auto» — противоположный
@@ -715,6 +738,9 @@ class Runtime:
         """
         if _async:
             self._run_async(lambda: self.translate_selection(target, _async=False))
+            return
+        if not self.settings.translate.enabled:
+            logger.debug("translate_selection: смена языка текста выключена")
             return
         if self._ai_corrector is None:
             logger.debug("translate_selection: AI не настроен")

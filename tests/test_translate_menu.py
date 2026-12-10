@@ -258,3 +258,66 @@ class TestRightClickSelectionFallback:
             # контроллер отправил бы нативное меню, а не перевод
             assert ports.pasted == []
 
+
+
+class TestTranslateEnabled:
+    """Галочка «смена языка текста через LLM» (#25): выключена — тишина."""
+
+    def test_disabled_no_llm_call_no_paste(self) -> None:
+        llm = FakeLLM("hello")
+        settings = Settings()
+        settings.translate.enabled = False
+        runtime, ports = make_llm_runtime(llm, settings=settings)
+        ports.copied = ["привет"]
+        runtime.translate_selection(None, _async=False)
+        assert llm.calls == []
+        assert ports.pasted == []
+
+    def test_disabled_hotkey_does_nothing(self) -> None:
+        llm = FakeLLM("hello")
+        settings = Settings()
+        settings.translate.enabled = False
+        runtime, ports = make_llm_runtime(llm, settings=settings)
+        ports.copied = ["привет"]
+        runtime.handle_event("down", KEY_NAMES["lctrl"])
+        runtime.handle_event("down", KEY_NAMES["lalt"])
+        runtime.handle_event("down", ord("T"))
+        assert llm.calls == []
+        assert ports.pasted == []
+
+    def test_disabled_right_click_not_taken(self) -> None:
+        llm = FakeLLM("hello")
+        settings = Settings()
+        settings.translate.enabled = False
+        settings.translate.right_click = "right"
+        runtime, _ = make_llm_runtime(llm, settings=settings)
+        assert runtime.should_take_right_click(ctrl_held=False) is False
+
+    def test_enabled_still_works(self) -> None:
+        llm = FakeLLM("hello")
+        settings = Settings()
+        assert settings.translate.enabled  # дефолт: включено
+        runtime, ports = make_llm_runtime(llm, settings=settings)
+        settings.translate.right_click = "right"
+        ports.copied = ["привет"]
+        runtime.translate_selection(None, _async=False)
+        assert llm.calls
+        assert ports.pasted == ["hello"]
+
+    def test_settings_roundtrip(self) -> None:
+        s = Settings()
+        s.translate.enabled = False
+        restored = Settings.from_dict(s.to_dict())
+        assert restored.translate.enabled is False
+
+    def test_invalid_type_falls_back_to_enabled(self) -> None:
+        s = Settings.from_dict({"translate": {"enabled": "да"}})
+        assert s.translate.enabled is True
+
+    def test_saved_to_settings_json(self, tmp_path) -> None:
+        s = Settings()
+        s.translate.enabled = False
+        path = tmp_path / "settings.json"
+        s.save(path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["translate"]["enabled"] is False

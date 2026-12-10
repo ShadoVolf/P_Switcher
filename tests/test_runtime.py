@@ -149,19 +149,25 @@ class TestHotkeyActions:
 class TestAutoreplace:
     def test_space_triggers_convert(self) -> None:
         runtime, fake = make_runtime()
-        runtime.handle_event(
+        swallow = runtime.handle_event(
             "down", KEY_NAMES["space"], word_vks=GHBDTN_VKS
         )
-        # слово «ghbdtn» + пробел заменены на «привет »
-        assert fake.replacements == [(7, "привет ")]
+        # пробел-инициатор проглочен: стёрто только слово (6),
+        # напечатано «привет » — завершающий пробел приходит от нас
+        assert fake.replacements == [(6, "привет ")]
         assert fake.switch_calls == ["ru"]
+        assert swallow is True
 
     def test_real_word_not_replaced(self) -> None:
         runtime, fake = make_runtime()
         hello_vks = [ord(c) for c in "HELLO"]
-        runtime.handle_event("down", KEY_NAMES["space"], word_vks=hello_vks)
+        swallow = runtime.handle_event(
+            "down", KEY_NAMES["space"], word_vks=hello_vks
+        )
         assert fake.replacements == []
         assert fake.switch_calls == []
+        # замены нет — пробел проходит в приложение как обычно
+        assert swallow is False
 
     def test_disabled_by_toggle(self) -> None:
         runtime, fake = make_runtime()
@@ -173,10 +179,33 @@ class TestAutoreplace:
 
     def test_injected_events_ignored(self) -> None:
         runtime, fake = make_runtime()
-        runtime.handle_event(
+        swallow = runtime.handle_event(
             "down", KEY_NAMES["space"], injected=True, word_vks=GHBDTN_VKS
         )
         assert fake.replacements == []
+        assert swallow is False
+
+    def test_swallow_even_if_replacement_cancelled(self) -> None:
+        """Замена отменена живым вводом — пробел всё равно проглочен.
+
+        Иначе пробел пришёл бы в приложение с опозданием, после уже
+        стёртого слова.
+        """
+        ports = FakePorts()
+        calls: list[tuple[int, str]] = []
+
+        def _fail_replace(count: int, text: str) -> bool:
+            calls.append((count, text))
+            return False  # «замена отменена»
+
+        base = ports.to_ports()
+        with_cancel = dataclasses.replace(base, replace_word=_fail_replace)
+        runtime = Runtime(Settings(), ports=with_cancel)
+        swallow = runtime.handle_event(
+            "down", KEY_NAMES["space"], word_vks=GHBDTN_VKS
+        )
+        assert calls == [(6, "привет ")]
+        assert swallow is True
 
 
 class TestApplySettings:
@@ -224,7 +253,7 @@ class TestExclusions:
         ports = FakePorts(foreground_process="notepad.exe")
         runtime = Runtime(Settings(), ports=ports.to_ports())
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
-        assert ports.replacements == [(7, "привет ")]
+        assert ports.replacements == [(6, "привет ")]
 
     def test_excluded_word_not_converted(self) -> None:
         """Слово-исключение детектор не переключает."""
@@ -238,7 +267,7 @@ class TestExclusions:
         runtime, fake = make_runtime()
         # до добавления слово конвертируется
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
-        assert fake.replacements == [(7, "привет ")]
+        assert fake.replacements == [(6, "привет ")]
         # добавляем в исключения (как из меню трея)
         runtime.add_word_to_exclusions("Ghbdtn")
         assert runtime.settings.excluded_words == ["ghbdtn"]
@@ -264,7 +293,7 @@ class TestExclusions:
         runtime.remove_word_from_exclusions("GHBdtN")
         assert runtime.settings.excluded_words == []
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
-        assert fake.replacements == [(7, "привет ")]
+        assert fake.replacements == [(6, "привет ")]
 
     def test_duplicate_word_not_added(self) -> None:
         settings = Settings()
@@ -478,7 +507,7 @@ class TestConfirmationFlow:
         assert fake.replacements == []
         runtime.set_ui_busy(False)
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
-        assert fake.replacements == [(7, "привет ")]
+        assert fake.replacements == [(6, "привет ")]
 
 
 

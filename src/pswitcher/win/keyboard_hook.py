@@ -7,6 +7,10 @@ start() поднимает RuntimeError.
 - KeyboardHook крутит message loop в отдельном потоке;
 - WordBuffer накапливает физические VK/scan и отдаёт «слово» по разделителю;
 - активная раскладка читается через GetKeyboardLayout (foreground thread).
+
+Callback on_event возвращает True, когда событие нужно проглотить
+(не доставлять приложению) — так автозамена съедает пробел-инициатор,
+чтобы исключить гонку «исходный пробел vs инжектированные Backspace».
 """
 
 from __future__ import annotations
@@ -221,18 +225,42 @@ _CTRL_ALT_MODS: frozenset[int] = frozenset(
 )
 
 
+class SpaceSwallowTracker:
+    """Логика проглатывания пробела-инициатора автозамены.
+
+    Платформонезависимая (покрыта тестами): keydown пробела, запустивший
+    автозамену, проглатывается вместе с парным keyup — приложению не нужны
+    ни сам пробел (иначе он гоняется с инжектированными Backspace),
+    ни «сиротский» WM_KEYUP без WM_KEYDOWN.
+    """
+
+    def __init__(self) -> None:
+        self._await_space_up = False
+
+    def decide(self, kind: EventKind, vk: int, requested: bool) -> bool:
+        """Проглотить ли событие: запрошено хуком (requested) или это keyup
+        пробела, чей keydown уже был проглочен."""
+        if kind == "up" and vk == VK_SPACE and self._await_space_up:
+            self._await_space_up = False
+            return True
+        if requested and kind == "down" and vk == VK_SPACE:
+            self._await_space_up = True
+        return requested
+
+
 class KeyboardHook:
     """WH_KEYBOARD_LL в отдельном потоке + WordBuffer.
 
-    callback(event, word_vks | None):
+    callback(event, word_vks | None) -> bool:
       - на каждый down/up вызывается с event;
       - если на down сработал разделитель слова, word_vks — список VK слова
-        (без самого разделителя).
+        (без самого разделителя);
+      - возврат True проглатывает событие (приложение его не получит).
     """
 
     def __init__(
         self,
-        on_event: Callable[[KeyEvent, list[int] | None], None] | None = None,
+        on_event: Callable[[KeyEvent, list[int] | None], bool] | None = None,
         *,
         ignore_injected: bool = True,
         hung_timeout_ms: int = 50,
@@ -248,6 +276,7 @@ class KeyboardHook:
         self._ready = threading.Event()
         self._lock = threading.Lock()
         self._mods_down: set[int] = set()
+        self._swallow = SpaceSwallowTracker()
 
     @property
     def buffer(self) -> WordBuffer:
@@ -341,11 +370,17 @@ class KeyboardHook:
         user32.PostThreadMessageW.restype = wintypes.BOOL
 
         def _proc(n_code: int, w_param: int, l_param: int) -> int:
+            swallow = False
             if n_code == HC_ACTION:
                 try:
-                    self._handle(w_param, l_param)
+                    swallow = self._handle(w_param, l_param)
                 except Exception:
                     logger.exception("ошибка в обработчике хука")
+            if swallow:
+                # событие не доходит до приложения (автозамена съедает
+                # пробел-инициатор, чтобы не гоняться с инжектированными
+                # Backspace; аналогично return 1 в mouse-хуке для ПКМ)
+                return 1
             return int(
                 user32.CallNextHookEx(self._hook_id, n_code, w_param, l_param)
             )
@@ -389,11 +424,12 @@ class KeyboardHook:
             logger.info("WH_KEYBOARD_LL снят")
             self._hook_id = 0
 
-    def _handle(self, w_param: int, l_param: int) -> None:
+    def _handle(self, w_param: int, l_param: int) -> bool:
+        """Разобрать событие; возврат True — проглотить (не отдавать приложению)."""
         kb = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
         injected = bool(kb.flags & LLKHF_INJECTED)
         if self._ignore_injected and injected:
-            return
+            return False
 
         kind: EventKind = "up" if w_param in (WM_KEYUP, WM_SYSKEYUP) else "down"
         event = KeyEvent(
@@ -416,11 +452,12 @@ class KeyboardHook:
 
         word_vks = self._feed_buffer(kind, event.vk)
 
+        requested = False
         if self._on_event is not None:
             # не блокируем цепочку хуков дольше hung_timeout
             start = time.perf_counter()
             try:
-                self._on_event(event, word_vks)
+                requested = bool(self._on_event(event, word_vks))
             finally:
                 elapsed_ms = (time.perf_counter() - start) * 1000
                 if elapsed_ms > self._hung_timeout_ms:
@@ -429,6 +466,7 @@ class KeyboardHook:
                         elapsed_ms,
                         self._hung_timeout_ms,
                     )
+        return self._swallow.decide(kind, event.vk, requested)
 
     def _feed_buffer(self, kind: EventKind, vk: int) -> list[int] | None:
         """Провести событие через буфер слова; вернуть слово по разделителю.
