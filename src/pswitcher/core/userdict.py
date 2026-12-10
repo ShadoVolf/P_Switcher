@@ -16,7 +16,7 @@ from pswitcher.core.layout import Language
 
 logger = logging.getLogger(__name__)
 
-#: имя каталога словарей по умолчанию (рядом с settings.json)
+#: имя каталога словарей по умолчанию (рядом с config.json)
 DEFAULT_DICT_DIRNAME = "dicts"
 
 #: частота новых слов: выше словаря субтитров, чтобы детектор считал
@@ -39,8 +39,8 @@ class WordAddResult:
 def default_dict_dir(settings_path: Path | None) -> Path:
     """Каталог пользовательских словарей по умолчанию.
 
-    Рядом с файлом настроек (%APPDATA%/P_Switcher/dicts), без файла
-    настроек — ~/P_Switcher/dicts.
+    Рядом с config.json (portable-режим: <каталог программы>/dicts),
+    без файла настроек — ~/P_Switcher/dicts.
     """
     if settings_path is not None:
         return settings_path.parent / DEFAULT_DICT_DIRNAME

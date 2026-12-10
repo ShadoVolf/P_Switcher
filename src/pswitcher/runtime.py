@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
+import shutil
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -145,16 +148,104 @@ def default_ports() -> RuntimePorts:
     )
 
 
-def default_settings_path() -> Path:
-    """Путь к настройкам: %APPDATA%/P_Switcher/settings.json (или HOME)."""
-    import os
-    import sys
+#: имя файла настроек (portable-режим: рядом с программой, где exe)
+CONFIG_FILENAME = "config.json"
+#: прежнее расположение настроек (переносится в config.json при первом запуске)
+LEGACY_SETTINGS_SUBDIR = "P_Switcher"
+LEGACY_SETTINGS_FILENAME = "settings.json"
+#: переменная окружения с явным путём к файлу настроек (тесты/нестандартные схемы)
+CONFIG_ENV_VAR = "PSWITCHER_CONFIG"
 
+
+def program_dir() -> Path:
+    """Каталог программы: рядом с exe (PyInstaller) или корень клона.
+
+    В onefile-сборке PyInstaller код исполняется из временного каталога
+    распаковки (_MEIPASS), но sys.executable всегда указывает на сам exe —
+    portable-настройки берём именно оттуда. Без сборки (запуск из исходников)
+    это корень клона репозитория (рядом с pyproject.toml); при установке pip
+    — каталог пакета в site-packages.
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    package_root = Path(__file__).resolve().parents[1]  # src/ или site-packages/
+    repo_root = package_root.parent
+    if (repo_root / "pyproject.toml").is_file():
+        return repo_root
+    return package_root
+
+
+def _dir_writable(directory: Path) -> bool:
+    """True, если в каталог можно записать файл (создав его при необходимости)."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        probe = directory / ".pswitcher_write_probe"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def _legacy_settings_path() -> Path:
+    """Прежнее расположение: %APPDATA%/P_Switcher/settings.json (или HOME)."""
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or str(Path.home())
     else:
         base = str(Path.home())
-    return Path(base) / "P_Switcher" / "settings.json"
+    return Path(base) / LEGACY_SETTINGS_SUBDIR / LEGACY_SETTINGS_FILENAME
+
+
+def _migrate_legacy_settings(target: Path) -> None:
+    """Разовый перенос старых настроек: settings.json -> config.json.
+
+    Старый файл не удаляется (остаётся как резервная копия); поле
+    api_key_encrypted переносится как есть — DPAPI-блоб привязан к учётной
+    записи Windows и после переноса остаётся валидным.
+    """
+    legacy = _legacy_settings_path()
+    if target.exists() or not legacy.exists():
+        return
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(legacy, target)
+        logger.info("настройки перенесены из %s в %s", legacy, target)
+    except OSError as exc:
+        logger.warning("перенос настроек %s не удался: %s", legacy, exc)
+
+
+def default_settings_path(base_dir: Path | None = None) -> Path:
+    """Путь к настройкам: config.json в каталоге программы (portable-режим).
+
+    Порядок выбора:
+    1) переменная окружения PSWITCHER_CONFIG (явный путь — тесты и
+       нестандартные схемы размещения);
+    2) каталог программы: рядом с exe (PyInstaller, включая onefile) или
+       корень клона при запуске из исходников;
+    3) откат к %APPDATA%/P_Switcher/config.json, если каталог программы
+       недоступен на запись (например, Program Files без прав администратора).
+
+    При первом запуске прежний %APPDATA%/P_Switcher/settings.json копируется
+    в config.json, чтобы существующие настройки (хоткеи, AI-профили с
+    DPAPI-ключами, исключения) не потерялись.
+    """
+    override = os.environ.get(CONFIG_ENV_VAR)
+    if override:
+        return Path(override)
+
+    if base_dir is None:
+        base_dir = program_dir()
+    if _dir_writable(base_dir):
+        target = base_dir / CONFIG_FILENAME
+    else:
+        target = _legacy_settings_path().with_name(CONFIG_FILENAME)
+        logger.warning(
+            "каталог программы %s недоступен на запись; настройки хранятся в %s",
+            base_dir,
+            target.parent,
+        )
+    _migrate_legacy_settings(target)
+    return target
 
 
 class Runtime:

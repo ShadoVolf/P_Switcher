@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -310,13 +311,18 @@ class Settings:
         return settings
 
     def save(self, path: Path | str) -> None:
-        """Сохранить настройки в JSON."""
+        """Сохранить настройки в JSON (атомарно: временный файл + replace).
+
+        Атомарная запись защищает config.json от повреждения при обрыве
+        (portable-файл рядом с exe может лежать и на флешке): во время
+        замены старая версия всегда остаётся целой.
+        """
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(
-            json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        payload = json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, p)
 
     @classmethod
     def load(cls, path: Path | str) -> Settings:

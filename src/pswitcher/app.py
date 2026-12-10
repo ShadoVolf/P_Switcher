@@ -81,6 +81,10 @@ def main() -> int:
 
     settings_path = default_settings_path()
     settings = Settings.load(settings_path)
+    if not settings_path.exists():
+        # portable-режим: config.json создаётся сразу при первом запуске,
+        # чтобы файл настроек был виден рядом с программой (exe) с самого начала
+        settings.save(settings_path)
     # сервис онлайн-проверки собирается внутри Runtime из настроек
     # (смена LanguageTool/Яндекс применяется без перезапуска)
     runtime = Runtime(settings, settings_path=settings_path)
