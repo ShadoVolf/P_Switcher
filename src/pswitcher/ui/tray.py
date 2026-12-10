@@ -192,6 +192,19 @@ class TrayIcon(QSystemTrayIcon):
             act = QAction(text, convert_menu)
             act.triggered.connect(handler)
             convert_menu.addAction(act)
+        if self._runtime.ai_corrector is not None:
+            ai_word = QAction(
+                "Последнее слово через LLM", convert_menu
+            )
+            ai_word.setToolTip(
+                "Исправить последнее набранное слово через LLM: "
+                "раскладка и опечатки (хоткей Ctrl+Pause)"
+            )
+            # сетевой запрос в фоне (run_async) — меню не блокируется
+            ai_word.triggered.connect(
+                lambda: self._runtime.ai_convert_last_word()
+            )
+            convert_menu.addAction(ai_word)
 
         self._menu.addMenu(self._profiles_menu())
 

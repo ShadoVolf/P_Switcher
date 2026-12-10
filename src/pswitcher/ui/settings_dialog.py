@@ -64,6 +64,7 @@ ACTION_LABELS: dict[str, str] = {
     "check_spelling": "Проверка орфографии онлайн",
     "ai_correct": "AI-коррекция",
     "translate_selection": "Перевод выделенного текста (LLM)",
+    "ai_convert_last_word": "AI-исправление последнего слова (LLM)",
     "clipboard_window": "Буфер обмена и шаблоны",
 }
 
@@ -433,6 +434,19 @@ class SettingsDialog(QDialog):
             "нет; текст запроса виден в логе, когда галочка включена."
         )
         form.addRow("", self._log_prompts_check)
+        self._ai_autoreplace_check = QCheckBox(
+            "AI-автозамена слова по пробелу (LLM)"
+        )
+        self._ai_autoreplace_check.setChecked(self._settings.ai.autoreplace_llm)
+        self._ai_autoreplace_check.setToolTip(
+            "Слово, неизвестное словарю текущего языка, исправляется "
+            "через LLM автоматически после пробела (раскладка и опечатки). "
+            "Внимание: текст уходит на LLM автоматически, без хоткея — "
+            "по умолчанию галочка выключена. Обычные слова не "
+            "отправляются: работает и хоткей Ctrl+Pause для ручной "
+            "правки последнего слова."
+        )
+        form.addRow("", self._ai_autoreplace_check)
         test_btn = QPushButton("Проверить подключение")
         test_btn.clicked.connect(self._test_connection)
         form.addRow("", test_btn)
@@ -803,6 +817,7 @@ class SettingsDialog(QDialog):
             active_profile=self._active_profile,
             max_edits_warning=self._settings.ai.max_edits_warning,
             log_prompts=self._log_prompts_check.isChecked(),
+            autoreplace_llm=self._ai_autoreplace_check.isChecked(),
         )
         # шаблоны: валидация хоткеев и общий конфликт-чек с действиями
         self._stash_current_template()

@@ -27,6 +27,7 @@ import binascii
 import concurrent.futures
 import dataclasses
 import logging
+import re
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -44,6 +45,67 @@ SYSTEM_PROMPT = (
     "Если ошибок нет — верни текст без изменений. "
     "В ответе должен быть только исправленный текст, без комментариев."
 )
+
+#: промпт AI-автозамены слова: неверная раскладка и/или опечатки
+AI_FIX_SYSTEM_PROMPT = (
+    "Ты исправляешь одно слово или короткую фразу, набранную с ошибкой: "
+    "неверная раскладка клавиатуры и/или опечатки. Определи по тексту, "
+    "что имелось в виду, и верни исправленный вариант. Если текст набран "
+    "не тем алфавитом (выглядит как бессмыслица), переложи его в другую "
+    "раскладку. Исправь опечатки в получившемся слове. "
+    "В ответе должно быть только исправленное слово, без пояснений, "
+    "кавычек и переводов."
+)
+
+#: типовые «обёртки», которыми модели обрамляют ответ: заборы markdown,
+#: кавычки и подписи вида «Перевод:» — ответ должен быть чистым текстом
+_ANSWER_FENCE_RE = re.compile(
+    r"^```[a-zA-Z0-9_-]*[ \t]*\r?\n(.*?)\r?\n?```[ \t]*$",
+    re.DOTALL,
+)
+_ANSWER_LABEL_RE = re.compile(
+    r"^(?:перевод(?:\s+текста)?|translation)\s*[:(—–-]*\s*",
+    re.IGNORECASE,
+)
+#: пары кавычек для снятия одного уровня обрамления
+_ANSWER_QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("\u00ab", "\u00bb"),  # « »
+    ("\u201c", "\u201d"),  # “ ”
+    ("\u2018", "\u2019"),  # ‘ ’
+    ('"', '"'),
+    ("'", "'"),
+)
+
+
+def clean_model_text(answer: str) -> str:
+    """Очистить ответ модели: markdown-заборы, кавычки, подписи «Перевод:».
+
+    Модели любят отвечать ```...```, обрамлять перевод кавычками или
+    добавлять подпись «Перевод: ...» / «Translation: ...» — такой ответ
+    при вставке выглядит как «LLM не сработала». Функция снимает
+    типовые обёртки; текст без обёрток возвращается как есть.
+    """
+    text = answer.strip()
+    if not text:
+        return ""
+    # markdown-забор целиком
+    fence = _ANSWER_FENCE_RE.match(text)
+    if fence:
+        text = fence.group(1).strip()
+    # подпись «Перевод:» перед однострочным ответом
+    if "\n" not in text:
+        text = _ANSWER_LABEL_RE.sub("", text, count=1).strip()
+    # один уровень окружающих кавычек; внутри не должно быть кавычек —
+    # иначе это цитата с речью («сказал "привет" и ушёл»), не трогаем
+    quote_chars = {q for pair in _ANSWER_QUOTE_PAIRS for q in pair}
+    if len(text) >= 2:
+        for left, right in _ANSWER_QUOTE_PAIRS:
+            if text.startswith(left) and text.endswith(right):
+                inner = text[1:-1].strip()
+                if not any(q in inner for q in quote_chars):
+                    text = inner
+                break
+    return text
 
 #: пресеты подключений (base_url и модель по умолчанию)
 PROFILE_PRESETS: dict[str, dict[str, str]] = {

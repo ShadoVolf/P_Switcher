@@ -16,6 +16,7 @@ class TestDefaults:
         assert s.hotkeys.toggle_autoreplace == "Ctrl+Alt+Insert"
         assert s.hotkeys.clipboard_window == "Ctrl+`"
         assert s.hotkeys.check_typos is None  # включается в настройках
+        assert s.hotkeys.ai_convert_last_word == "Ctrl+Pause"
 
     def test_defaults_parse_without_conflicts(self) -> None:
         s = Settings()
@@ -28,6 +29,7 @@ class TestDefaults:
             "ai_correct": Hotkey.parse("Ctrl+Shift+F"),
             "clipboard_window": Hotkey.parse("Ctrl+`"),
             "translate_selection": Hotkey.parse("Ctrl+Alt+T"),
+            "ai_convert_last_word": Hotkey.parse("Ctrl+Pause"),
         }
         assert hotkey_conflicts(s) == {}
 
@@ -42,6 +44,17 @@ class TestRoundtrip:
         s.excluded_words = ["тест", "ghbdtn"]
         restored = Settings.from_dict(s.to_dict())
         assert restored == s
+
+    def test_autoreplace_llm_roundtrip(self) -> None:
+        s = Settings()
+        assert s.ai.autoreplace_llm is False  # по умолчанию выключена
+        s.ai.autoreplace_llm = True
+        restored = Settings.from_dict(s.to_dict())
+        assert restored.ai.autoreplace_llm is True
+        # не-булево значение игнорируется — остаётся дефолтное False
+        data = Settings().to_dict()
+        data["ai"]["autoreplace_llm"] = "yes"
+        assert Settings.from_dict(data).ai.autoreplace_llm is False
 
     def test_default_excluded_apps_are_managers(self) -> None:
         s = Settings()

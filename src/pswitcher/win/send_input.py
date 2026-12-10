@@ -35,6 +35,29 @@ VK_MENU = 0x12
 VK_CAPITAL = 0x14
 VK_LSHIFT = 0xA0
 VK_RSHIFT = 0xA1
+VK_LCONTROL = 0xA2
+VK_RCONTROL = 0xA3
+VK_LMENU = 0xA4
+VK_RMENU = 0xA5
+VK_LWIN = 0x5B
+VK_RWIN = 0x5C
+
+#: модификаторы, которые могут быть зажаты физически во время
+#: синтетических Ctrl+C/Ctrl+V (Shift+Pause: приложение получило бы
+#: Ctrl+Shift+C вместо Ctrl+C — копирование не происходит)
+USER_MODIFIER_VKS: tuple[int, ...] = (
+    VK_SHIFT,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_CONTROL,
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_MENU,
+    VK_LMENU,
+    VK_RMENU,
+    VK_LWIN,
+    VK_RWIN,
+)
 
 #: маркер в dwExtraInfo наших синтетических событий
 INJECTED_MARKER = 0x50535748  # 'PSWH'
@@ -89,6 +112,8 @@ if sys.platform == "win32":
     _SendInput = _user32.SendInput
     _SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
     _SendInput.restype = wintypes.UINT
+    _user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+    _user32.GetAsyncKeyState.restype = ctypes.c_short
 # на других платформах структуры не определены: _send() сначала требует win32
 
 
@@ -185,6 +210,48 @@ def send_combo(*vks: int) -> int:
     for vk in reversed(vks):
         events.append(_kb_input(vk=vk, flags=KEYEVENTF_KEYUP))
     return _send(events)
+
+
+def _modifier_physically_down(vk: int) -> bool:
+    """Клавиша зажата физически прямо сейчас (GetAsyncKeyState, старший бит)."""
+    _require_win32()
+    return bool(_user32.GetAsyncKeyState(vk) & 0x8000)
+
+
+def release_user_modifiers() -> list[int]:
+    """Отпустить физически зажатые модификаторы; вернуть список отпущенных.
+
+    Синтетические Ctrl+C/Ctrl+V обязаны уходить без пользовательских
+    модификаторов: Shift+Pause при зажатом Shift даёт приложению
+    Ctrl+Shift+C (в браузерах — DevTools, копирования нет), Ctrl+Alt+T —
+    Ctrl+Alt+V («Специальная вставка» в Word). Отпущенные события —
+    инжектированные (наш хук их игнорирует), восстановление — в
+    restore_user_modifiers.
+    """
+    if sys.platform != "win32":
+        return []
+    released: list[int] = []
+    for vk in USER_MODIFIER_VKS:
+        if _modifier_physically_down(vk):
+            send_vk(vk, up=True, extended=vk in (VK_LWIN, VK_RWIN))
+            released.append(vk)
+    if released:
+        logger.debug("release_user_modifiers: отпущено %d модификаторов", len(released))
+    return released
+
+
+def restore_user_modifiers(released: list[int]) -> None:
+    """Вернуть отпущенные release_user_modifiers модификаторы.
+
+    Возвращаются только те, что всё ещё зажаты физически: если пользователь
+    успел отпустить Shift во время копирования, синтетический Shift-down
+    не отправляется — иначе модификатор «залип» бы до следующего нажатия.
+    """
+    if sys.platform != "win32" or not released:
+        return
+    for vk in released:
+        if _modifier_physically_down(vk):
+            send_vk(vk, extended=vk in (VK_LWIN, VK_RWIN))
 
 
 def send_right_click() -> int:

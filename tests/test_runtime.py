@@ -74,6 +74,22 @@ def make_runtime(
     return Runtime(settings or Settings(), ports=fake.to_ports()), fake
 
 
+def make_sync_runtime(
+    ports: FakePorts | None = None, settings: Settings | None = None
+) -> tuple[Runtime, FakePorts]:
+    """Runtime с синхронным run_async: async-действия выполняются сразу.
+
+    Нужен для хоткеев, попавших в _ASYNC_ACTIONS (convert_selection и
+    др.): в живом приложении они идут через run_async (фон), в тестах —
+    выполняются в этом же потоке, чтобы не гонять daemon-потоки.
+    """
+    fake = ports if ports is not None else FakePorts()
+    ports_obj = dataclasses.replace(
+        fake.to_ports(), run_async=lambda job: job()
+    )
+    return Runtime(settings or manual_settings(), ports=ports_obj), fake
+
+
 GHBDTN_VKS = [ord(c) for c in "GHBDTN"]
 
 
@@ -108,7 +124,7 @@ class TestHotkeyActions:
 
     def test_shift_pause_converts_selection_and_back(self) -> None:
         ports = FakePorts()
-        runtime = Runtime(manual_settings(), ports=ports.to_ports())
+        runtime, _ = make_sync_runtime(ports=ports)
         ports.copied = ["ghbdtn", "привет"]
         runtime.handle_event("down", KEY_NAMES["shift"])
         runtime.handle_event("down", KEY_NAMES["pause"])
@@ -119,10 +135,30 @@ class TestHotkeyActions:
         assert ports.pasted == ["привет", "ghbdtn"]
 
     def test_shift_pause_no_selection_noop(self) -> None:
-        runtime, fake = make_runtime(settings=manual_settings())
+        # слова не было: fallback на последнее слово не срабатывает
+        runtime, fake = make_sync_runtime()
         runtime.handle_event("down", KEY_NAMES["shift"])
         runtime.handle_event("down", KEY_NAMES["pause"])
         assert fake.pasted == []
+        assert fake.replacements == []
+
+    def test_shift_pause_no_selection_falls_back_to_last_word(self) -> None:
+        """Выделения нет — конвертируется последнее набранное слово.
+
+        Практический сценарий «не работает замена по Shift+Pause»:
+        Ctrl+C вернул пустой буфер, а слово только что набрано.
+        """
+        runtime, fake = make_sync_runtime()
+        runtime.handle_event("down", ord("G"))
+        runtime.handle_event("down", KEY_NAMES["shift"])
+        runtime.handle_event("down", KEY_NAMES["pause"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == [(6, "привет")]
+
+    def test_convert_selection_is_async_action(self) -> None:
+        """Shift+Pause не блокирует поток LL-хука (Ctrl+C до 300 мс)."""
+        assert "convert_selection" in Runtime._ASYNC_ACTIONS
+        assert "check_typos" in Runtime._ASYNC_ACTIONS
+        assert "ai_convert_last_word" in Runtime._ASYNC_ACTIONS
 
     def test_rcontrol_switches_layout(self) -> None:
         ports = FakePorts(layout="en")

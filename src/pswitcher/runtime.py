@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Literal
 
 from pswitcher.core import userdict
-from pswitcher.core.ai import AICorrectionError, AICorrector, AIProfile, KeyProtector
+from pswitcher.core.ai import (
+    AI_FIX_SYSTEM_PROMPT,
+    AICorrectionError,
+    AICorrector,
+    AIProfile,
+    KeyProtector,
+    clean_model_text,
+)
 from pswitcher.core.autoreplace import AutoReplace, apply_case_from_source
 from pswitcher.core.detector import (
     Detector,
@@ -187,6 +194,9 @@ class Runtime:
         #: последнее слово (VK) и признак «завершено пробелом»
         self._last_word_vks: list[int] | None = None
         self._last_word_spaced: bool = False
+        #: счётчик живых событий клавиатуры: AI-автозамена проверяет,
+        #: не продолжил ли пользователь печатать во время запроса к LLM
+        self._input_seq: int = 0
         self._hook: KeyboardHook | None = None
 
     # --- сборка ---
@@ -413,6 +423,7 @@ class Runtime:
         с заменой (нет гонки «исходный пробел vs Backspace»)."""
         if injected:
             return False
+        self._input_seq += 1
         # в приложениях-исключениях никаких вмешательств:
         # события идут в матчер (состояние не ломаем), но действия подавляем
         app_excluded = self._app_excluded()
@@ -431,6 +442,19 @@ class Runtime:
             and word_vks
         ):
             swallow = self._autoreplace_word(word_vks)
+        # AI-автозамена по пробелу (галочка «AI-автозамена слова»): работает
+        # когда локальная автозамена не сработала и слово неизвестно словарю;
+        # пробел не проглатывается — LLM стирает слово вместе с ним в фоне
+        if (
+            not swallow
+            and not app_excluded
+            and not self._ui_busy
+            and kind == "down"
+            and vk == VK_SPACE
+            and word_vks
+            and self.settings.ai.autoreplace_llm
+        ):
+            self._maybe_ai_autoreplace(word_vks)
 
         action = self._matcher.on_key(kind, vk)
         if action and not app_excluded and not self._ui_busy:
@@ -519,10 +543,19 @@ class Runtime:
         self._save_settings()
         logger.info("активен AI-профиль: %s", name)
 
-    #: действия с сетевым запросом (LLM/онлайн-проверка): выполняются
-    #: в фоне через порт run_async, чтобы не блокировать поток хука
+    #: действия, которые не должны блокировать поток LL-хука: захват
+    #: выделенного через Ctrl+C (~300 мс) и сетевые запросы — Windows
+    #: снимает LL-хук при превышении LowLevelHooksTimeout (хоткеи
+    #: перестают работать до перезапуска приложения)
     _ASYNC_ACTIONS = frozenset(
-        {"ai_correct", "check_spelling", "translate_selection"}
+        {
+            "ai_correct",
+            "check_spelling",
+            "translate_selection",
+            "convert_selection",
+            "check_typos",
+            "ai_convert_last_word",
+        }
     )
 
     def _fire_action(self, action: str) -> None:
@@ -561,6 +594,8 @@ class Runtime:
             self.ai_correct()
         elif action == "translate_selection":
             self.translate_selection(_async=False)
+        elif action == "ai_convert_last_word":
+            self.ai_convert_last_word(_async=False)
         elif action == "clipboard_window":
             if self._ports.show_clipboard is not None:
                 self._ports.show_clipboard()
@@ -600,20 +635,137 @@ class Runtime:
         self._last_word_vks = None
 
     def convert_selection(self) -> None:
-        """Shift+Pause: конвертировать выделение (повтор — вернуть обратно)."""
+        """Shift+Pause: конвертировать выделение (повтор — вернуть обратно).
+
+        Выделения нет — конвертируется последнее набранное слово
+        (как Pause): буфер после Ctrl+C пуст, слово точно только что
+        набрано. Действие выполняется через run_async: захват выделения
+        занимает до 300 мс — дольше нельзя в потоке LL-хука.
+        """
         try:
             text = self._ports.copy_selection()
         except RuntimeError:
             logger.debug("convert_selection: платформа не поддерживается")
             return
         if not text:
-            logger.debug("convert_selection: выделения нет")
+            logger.debug("convert_selection: выделения нет — конвертация последнего слова")
             self._toggler.reset()
+            self.convert_last_word()
             return
         converted = self._toggler.convert(text, layout_convert_auto(text))
         if converted == text:
             return
         self._ports.paste_text(converted)
+
+    # --- AI-автозамена слова через LLM (раскладка + опечатки) ---
+
+    def ai_convert_last_word(self, *, _async: bool = True) -> None:
+        """Ctrl+Pause: исправить последнее слово через LLM.
+
+        Локальная конвертация (Pause) опирается на словари; LLM достаёт
+        то, чего в словарях нет: имена, редкие слова, опечатки. Замена
+        печатается вместо слова, раскладка ОС переключается на язык
+        результата. Сетевой запрос идёт через run_async — не в потоке хука.
+        """
+        if _async:
+            self._run_async(lambda: self.ai_convert_last_word(_async=False))
+            return
+        if not self._last_word_vks:
+            logger.debug("ai_convert_last_word: нет слова для исправления")
+            return
+        if self._ai_corrector is None:
+            logger.debug("ai_convert_last_word: AI не настроен")
+            return
+        if not self._ai_allowed():
+            return
+        lang = self._current_layout()
+        if lang is None:
+            return
+        typed = vks_to_word(self._last_word_vks, lang)
+        if not typed:
+            return
+        fixed = self._ai_fix_word(typed)
+        if fixed is None:
+            return
+        target = detect_language(fixed)
+        if target != lang:
+            self._ports.switch_layout(target)
+        if self._last_word_spaced:
+            self._ports.replace_word(len(typed) + 1, fixed + " ")
+        else:
+            self._ports.replace_word(len(typed), fixed)
+        self._last_word_vks = None
+        logger.info("AI-исправление последнего слова выполнено")
+
+    def _maybe_ai_autoreplace(self, word_vks: list[int]) -> None:
+        """Автозамена слова через LLM по пробелу (галочка «AI-автозамена»).
+
+        Слово неизвестно словарю текущего языка (возможна неверная
+        раскладка или опечатка) — LLM предлагает исправление в фоне.
+        Обычные слова не отправляются: лишние запросы и приватность.
+        """
+        assert self._detector is not None
+        if self._ai_corrector is None or not self._ai_allowed():
+            return
+        lang = self._current_layout()
+        if lang is None:
+            return
+        typed = vks_to_word(word_vks, lang)
+        if not typed or len(typed) < max(3, self.settings.min_word_len):
+            return
+        if self._detector.has_word(typed.lower(), lang):
+            return
+        seq = self._input_seq
+        logger.debug("AI-автозамена: слово неизвестно словарю (%d букв)", len(typed))
+        self._run_async(lambda: self._ai_autoreplace_job(typed, lang, seq))
+
+    def _ai_autoreplace_job(self, typed: str, lang: Language, seq: int) -> None:
+        """Фоновая замена слова через LLM (галочка «AI-автозамена»).
+
+        Слово и пробел уже у приложения: стираются оба, печатается
+        исправление с пробелом. Пользователь продолжил печатать во время
+        запроса (seq изменился) — замена отменяется.
+        """
+        fixed = self._ai_fix_word(typed)
+        if fixed is None:
+            return
+        if seq != self._input_seq:
+            logger.info("AI-автозамена отменена: пользователь продолжил печатать")
+            return
+        target = detect_language(fixed)
+        if target != lang:
+            self._ports.switch_layout(target)
+        self._ports.replace_word(len(typed) + 1, fixed + " ")
+        self._last_word_vks = None
+        logger.info("AI-автозамена: слово исправлено через LLM")
+
+    def _ai_fix_word(self, typed: str) -> str | None:
+        """Исправить слово через LLM (раскладка + опечатки).
+
+        None — менять нечего или ответ не похож на правку: пустой,
+        многострочный, совпадает с исходником (регистронезависимо) или
+        аномально длинный (защита от бреда).
+        """
+        if self._ai_corrector is None:
+            return None
+        try:
+            answer, model = self._ai_corrector.ask(
+                AI_FIX_SYSTEM_PROMPT,
+                f"Исправь и верни только результат:\n{typed}",
+            )
+        except AICorrectionError as exc:
+            logger.warning("AI-автозамена не удалась: %s", exc)
+            return None
+        fixed = clean_model_text(answer) or answer.strip()
+        if not fixed or "\n" in fixed or "\r" in fixed:
+            logger.warning("AI-автозамена: ответ модели %s не слово (%r)", model, answer[:60])
+            return None
+        if fixed.lower() == typed.lower():
+            return None
+        if len(fixed) > len(typed) * 3 + 8:
+            logger.warning("AI-автозамена: ответ модели %s слишком длинный, пропущен", model)
+            return None
+        return fixed
 
     def switch_layout(self) -> None:
         """Правый Ctrl: EN <-> RU."""

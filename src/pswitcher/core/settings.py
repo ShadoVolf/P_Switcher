@@ -36,6 +36,8 @@ class HotkeySettings:
     clipboard_window: str | None = "Ctrl+`"
     #: перевод выделенного текста через LLM
     translate_selection: str | None = "Ctrl+Alt+T"
+    #: AI-автозамена последнего слова через LLM (опечатки/раскладка)
+    ai_convert_last_word: str | None = "Ctrl+Pause"
 
     def specs(self) -> dict[str, str | None]:
         return {
@@ -48,6 +50,7 @@ class HotkeySettings:
             "check_typos": self.check_typos,
             "clipboard_window": self.clipboard_window,
             "translate_selection": self.translate_selection,
+            "ai_convert_last_word": self.ai_convert_last_word,
         }
 
     def parse(self) -> dict[str, Hotkey]:
@@ -123,6 +126,9 @@ class AISettings:
     max_edits_warning: int = 10
     #: писать отправленные промпты и ответы LLM в лог/консоль
     log_prompts: bool = True
+    #: AI-автозамена последнего слова по пробелу через LLM (текст
+    #: отправляется автоматически — галочка по умолчанию выключена)
+    autoreplace_llm: bool = False
 
     def active(self) -> AIProfileSettings | None:
         for profile in self.profiles:
@@ -148,8 +154,10 @@ class TranslateSettings:
     #: перевода по ПКМ и перевод последнего слова работают;
     #: False — смена языка текста через LLM полностью выключена
     enabled: bool = True
-    #: целевой язык: en | ru | auto (авто — противоположный исходному)
-    target_lang: str = "en"
+    #: целевой язык: auto (авто — противоположный исходному), en или ru.
+    #: Дефолт auto: фиксированный «en» переводил английский текст
+    #: «на английский» — противоречивый промпт, «перевод не работает»
+    target_lang: str = "auto"
     #: меню перевода по правой кнопке мыши:
     #: off — выключено; ctrl_right — Ctrl+ПКМ; right — любая ПКМ
     right_click: str = "off"
@@ -256,6 +264,9 @@ class Settings:
                 log_prompts = value.get("log_prompts")
                 if isinstance(log_prompts, bool):
                     ai.log_prompts = log_prompts
+                autoreplace_llm = value.get("autoreplace_llm")
+                if isinstance(autoreplace_llm, bool):
+                    ai.autoreplace_llm = autoreplace_llm
                 profiles = value.get("profiles")
                 if isinstance(profiles, list):
                     parsed: list[AIProfileSettings] = []
