@@ -127,8 +127,13 @@ class TrayIcon(QSystemTrayIcon):
     # --- жизненный цикл ---
 
     def start(self) -> None:
-        """Показать значок и запустить опрос состояния."""
+        """Показать значок и запустить опрос состояния.
+
+        QSystemTrayIcon по умолчанию скрыт — без show() значок в трее
+        не появляется и приложение выглядит «не запустившимся».
+        """
         self.update_state()
+        self.show()
         self._poll_timer.start()
 
     def stop(self) -> None:
