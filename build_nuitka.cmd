@@ -24,9 +24,24 @@ if not exist src\pswitcher\app.py (
     exit /b 1
 )
 
+rem Один интерпретатор на всё: зависимости ставятся тем же python,
+rem которым затем компилирует Nuitka (python -m pip / python -m nuitka).
+rem Голый pip при нескольких Python на машине может указывать на другой
+rem интерпретатор — тогда httpx/PySide6 не попадут в сборку.
+echo Интерпретатор сборки:
+python -c "import sys; print(' ', sys.executable); print('  Python', sys.version.split()[0])"
+
 rem Пакет нужен для --include-package и чтения версии
-pip install -e .
-pip install nuitka
+python -m pip install -e .
+if errorlevel 1 (
+    echo Ошибка установки зависимостей.
+    exit /b 1
+)
+python -m pip install nuitka
+if errorlevel 1 (
+    echo Ошибка установки Nuitka.
+    exit /b 1
+)
 
 rem Версия из src/pswitcher/__init__.py (пакет уже установлен)
 for /f "usebackq delims=" %%V in (`python -c "from pswitcher import __version__; print(__version__)"`) do set VER=%%V
@@ -37,6 +52,7 @@ python -m nuitka ^
     --enable-plugin=pyside6 ^
     --windows-console-mode=disable ^
     --include-package=pswitcher ^
+    --include-package=httpx ^
     --include-data-dir=src/pswitcher/core/data=pswitcher/core/data ^
     --onefile-tempdir-spec="{CACHE_DIR}/{COMPANY}/{PRODUCT}/{VERSION}" ^
     --company-name="ShadoVolf" ^

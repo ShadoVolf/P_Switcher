@@ -60,21 +60,33 @@ python src\pswitcher\app.py
 
 ### PyInstaller (спек-файл)
 
+Проще всего — готовый скрипт (Windows), он ставит зависимости и собирает
+одним и тем же интерпретатором:
+
+```cmd
+build_exe.bat
+```
+
+Вручную — обе команды одним и тем же python:
+
 ```powershell
-pip install -e . pyinstaller
-pyinstaller --clean --noconfirm P_Switcher.spec
+python -m pip install -e . "pyinstaller>=6.10"
+python -m PyInstaller --clean --noconfirm P_Switcher.spec
 ```
 
 Спек `P_Switcher.spec`: onefile, без консоли; частотные словари из
 `src/pswitcher/core/data` кладутся внутрь пакета `pswitcher`, поэтому
 загрузка их через `importlib.resources` работает без изменений кода.
-Результат: `dist/P_Switcher.exe` (нужен PyInstaller >= 6).
+Результат: `dist/P_Switcher.exe`.
 
-Важно: `pip install -e .` обязателен в том же окружении, которым
-запускается pyinstaller. Спек перед сборкой импортирует httpx и PySide6
-(все сторонние зависимости приложения): если их нет или сломана
-транзитивная цепочка (например, httpx без anyio/sniffio), сборка падает
-с понятной ошибкой вместо «тихого» exe, падающего при запуске с
+Важно про несколько Python на машине: голый `pyinstaller` с PATH может
+указывать на другой интерпретатор, чем pip, — зависимости (httpx,
+PySide6) окажутся не там, и exe выйдет битым. Симптом: в логе
+`pyinstaller` версия Python не та, что у вашего `python`. Поэтому
+используйте `python -m PyInstaller` (или `build_exe.bat`), а не голую
+команду. Спек перед сборкой импортирует httpx и PySide6 (все сторонние
+зависимости приложения) и при проблеме печатает путь интерпретатора
+сборки и подсказку — вместо «тихого» exe, падающего при запуске с
 ModuleNotFoundError.
 
 ### Nuitka (альтернатива)

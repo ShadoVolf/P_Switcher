@@ -6,9 +6,10 @@
     pyinstaller --onefile --noconsole --clean --name P_Switcher \
         --collect-data pswitcher src/pswitcher/app.py
 
-Запуск из корня репозитория:
+Запуск из корня репозитория (одним интерпретатором, см. build_exe.bat):
 
-    pyinstaller --clean --noconfirm P_Switcher.spec
+    python -m pip install -e . pyinstaller
+    python -m PyInstaller --clean --noconfirm P_Switcher.spec
 
 Результат: dist/P_Switcher.exe (PyInstaller >= 6).
 
@@ -19,11 +20,11 @@ pswitcher в бандле, поэтому их загрузка через impor
 Сторонние зависимости приложения — только httpx и PySide6 (win-слой
 использует ctypes, pywin32 не импортируется). Обе перечислены в
 hiddenimports явно и проверяются перед сборкой: если их нет в
-окружении (например, забыли ``pip install -e .``), сборка падает с
-понятной ошибкой вместо «тихого» exe, падающего при запуске с
-ModuleNotFoundError.
+окружении, сборка падает с понятной ошибкой вместо «тихого» exe,
+падающего при запуске с ModuleNotFoundError.
 """
 
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve()
@@ -45,7 +46,16 @@ if _missing:
     raise SystemExit(
         "P_Switcher.spec: в окружении сборки не работают зависимости: "
         + ", ".join(_missing)
-        + '\nВыполните: pip install -e . pyinstaller'
+        + "\n\nСборка идёт интерпретатором: "
+        + sys.executable
+        + " (Python " + sys.version.split()[0] + ")"
+        + "\nОбычно это значит, что на машине несколько Python и голый "
+        + "\n'pyinstaller' с PATH указывает на тот, где зависимостей нет "
+        + "(pip ставил их в другой)."
+        + "\nСобирайте одним интерпретатором:"
+        + "\n    python -m pip install -e . pyinstaller"
+        + "\n    python -m PyInstaller --clean --noconfirm P_Switcher.spec"
+        + "\nили просто запустите build_exe.bat — он делает то же самое."
     )
 
 # --- данные пакета: частотные словари + файл с источниками ---
