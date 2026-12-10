@@ -15,10 +15,11 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QMenu, QMessageBox, QSystemTrayIcon
 
 from pswitcher.core.layout import Language
 from pswitcher.runtime import Runtime
+from pswitcher.ui.workers import WordAddWorker, start_daemon
 
 #: период опроса раскладки и состояния, мс
 POLL_INTERVAL_MS = 700
@@ -94,7 +95,7 @@ def _draw_disabled(painter: QPainter) -> None:
 
 
 class TrayIcon(QSystemTrayIcon):
-    """Значок в трее + меню: вкл/выкл, конвертация, подключения, выход."""
+    """Значок в трее + меню: вкл/выкл, конвертация, перевод, подключения, выход."""
 
     def __init__(
         self,
@@ -102,6 +103,7 @@ class TrayIcon(QSystemTrayIcon):
         *,
         open_settings: Callable[[], None] | None = None,
         open_clipboard: Callable[[], None] | None = None,
+        open_connections: Callable[[], None] | None = None,
         on_quit: Callable[[], None] | None = None,
         parent: QObject | None = None,
     ) -> None:
@@ -109,10 +111,13 @@ class TrayIcon(QSystemTrayIcon):
         self._runtime = runtime
         self._open_settings = open_settings
         self._open_clipboard = open_clipboard
+        self._open_connections = open_connections
         self._on_quit = on_quit
         self._menu = QMenu()
         self.setContextMenu(self._menu)
-        self._state_key: tuple[Language | None, bool, str, str | None] | None = None
+        self._state_key: tuple[Language | None, bool, str, str | None, bool] | None = None
+        #: воркер добавления слова (живёт, пока идёт запрос к LLM)
+        self._word_worker: WordAddWorker | None = None
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(POLL_INTERVAL_MS)
@@ -139,19 +144,27 @@ class TrayIcon(QSystemTrayIcon):
         enabled = self._runtime.settings.autoreplace_enabled
         active_profile = self._runtime.settings.ai.active_profile
         last_word = self._runtime.last_word()
-        key = (lang, enabled, active_profile, last_word)
+        local_only = self._runtime.settings.network.local_network_only
+        key = (lang, enabled, active_profile, last_word, local_only)
         if key == self._state_key:
             return
         self._state_key = key
         self.setIcon(flag_icon(lang, enabled))
-        self.setToolTip(self._tooltip(lang, enabled, active_profile))
+        self.setToolTip(
+            self._tooltip(lang, enabled, active_profile, local_only)
+        )
         self._rebuild_menu()
 
     @staticmethod
-    def _tooltip(lang: Language | None, enabled: bool, profile: str) -> str:
+    def _tooltip(
+        lang: Language | None, enabled: bool, profile: str, local_only: bool
+    ) -> str:
         layout = _LANG_LABELS[lang] if lang is not None else "раскладка неизвестна"
         state = "автопереключение включено" if enabled else "автопереключение выключено"
-        return f"P_Switcher\n{layout}\n{state}\nAI: {profile}"
+        network = "\nсеть: только внутренняя сеть" if local_only else ""
+        return (
+            f"P_Switcher\n{layout}\n{state}\nAI: {profile}{network}"
+        )
 
     def _rebuild_menu(self) -> None:
         """Пересобрать меню (состав зависит от состояния и профилей)."""
@@ -181,6 +194,10 @@ class TrayIcon(QSystemTrayIcon):
         typos.triggered.connect(self._runtime.check_typos_offline)
         self._menu.addAction(typos)
 
+        translate = QAction("Перевод выделенного (LLM)", self._menu)
+        translate.triggered.connect(self._runtime.translate_selection)
+        self._menu.addAction(translate)
+
         last_word = self._runtime.last_word()
         if last_word:
             exclude = QAction(f"Слово «{last_word}» — в исключения", self._menu)
@@ -188,7 +205,18 @@ class TrayIcon(QSystemTrayIcon):
                 lambda: self._runtime.add_word_to_exclusions(last_word)
             )
             self._menu.addAction(exclude)
+            to_dict = QAction(
+                f"Слово «{last_word}» — в словарь (LLM отбор)", self._menu
+            )
+            to_dict.triggered.connect(
+                lambda: self._add_last_word_to_dictionary(last_word)
+            )
+            self._menu.addAction(to_dict)
 
+        if self._open_connections is not None:
+            connections = QAction("Проверка подключений…", self._menu)
+            connections.triggered.connect(self._open_connections)
+            self._menu.addAction(connections)
         if self._open_settings is not None:
             settings_action = QAction("Настройки…", self._menu)
             settings_action.triggered.connect(self._open_settings)
@@ -229,6 +257,36 @@ class TrayIcon(QSystemTrayIcon):
         return menu
 
     # --- служебное ---
+
+    def _add_last_word_to_dictionary(self, word: str) -> None:
+        """Добавить слово в словарь: запрос к LLM в фоне, результат — окном."""
+        if self._word_worker is not None:
+            return  # предыдущий запрос ещё идёт
+        worker = WordAddWorker(self._runtime, word)
+        self._word_worker = worker
+        worker.finished.connect(self._show_word_added)
+        start_daemon(worker.run)
+
+    def _show_word_added(self, result: object) -> None:
+        """Результат добавления слова (в GUI-потоке) — показать окном."""
+        self._word_worker = None
+        ok = bool(getattr(result, "ok", False))
+        word = getattr(result, "word", "")
+        detail = getattr(result, "detail", "")
+        lang = getattr(result, "lang", "")
+        message = f"Слово: {word}" if word else ""
+        if lang:
+            message += f"\nСловарь: {lang.upper()}"
+        message += f"\n\n{detail}"
+        self._runtime.set_ui_busy(True)
+        try:
+            if ok:
+                QMessageBox.information(None, "Словарь P_Switcher", message)
+            else:
+                QMessageBox.warning(None, "Словарь P_Switcher", message)
+        finally:
+            self._runtime.set_ui_busy(False)
+        self.update_state()
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         """Клик по значку: обновить состояние и показать меню."""

@@ -40,19 +40,13 @@ def main() -> int:
         return 1
 
     from pswitcher.core.settings import Settings
-    from pswitcher.core.spellcheck import make_spellchecker
     from pswitcher.runtime import Runtime, default_settings_path
 
     settings_path = default_settings_path()
     settings = Settings.load(settings_path)
-    spellchecker = make_spellchecker(
-        settings.spellcheck.service,
-        languagetool_url=settings.spellcheck.languagetool_url,
-        disable_style=settings.spellcheck.languagetool_disable_style,
-    )
-    runtime = Runtime(
-        settings, settings_path=settings_path, spellchecker=spellchecker
-    )
+    # сервис онлайн-проверки собирается внутри Runtime из настроек
+    # (смена LanguageTool/Яндекс применяется без перезапуска)
+    runtime = Runtime(settings, settings_path=settings_path)
     try:
         runtime.start()
     except RuntimeError as exc:
@@ -79,6 +73,7 @@ def _run_gui(runtime: Runtime) -> int:
     from pswitcher.core.textops import EditSpan
     from pswitcher.ui.clipboard_window import ClipboardWindow
     from pswitcher.ui.confirmation import ConfirmationDialog
+    from pswitcher.ui.connections_dialog import ConnectionsDialog
     from pswitcher.ui.settings_dialog import SettingsDialog
     from pswitcher.ui.tray import TrayIcon
     from pswitcher.win.clipboard import ClipboardHistory
@@ -93,6 +88,7 @@ def _run_gui(runtime: Runtime) -> int:
     tray: TrayIcon
     settings_dialog: SettingsDialog | None = None
     clipboard_window: ClipboardWindow | None = None
+    connections_dialog: ConnectionsDialog | None = None
 
     def quit_app() -> None:
         """Выход: остановить трей и хук, закрыть цикл событий."""
@@ -106,10 +102,22 @@ def _run_gui(runtime: Runtime) -> int:
             settings_dialog.raise_()
             settings_dialog.activateWindow()
             return
-        settings_dialog = SettingsDialog(runtime)
+        settings_dialog = SettingsDialog(runtime, open_connections=open_connections)
         settings_dialog.exec()
         settings_dialog = None
         tray.update_state()
+
+    def open_connections() -> None:
+        """Открыть окно проверки подключений к сервисам и LLM (одно сразу)."""
+        nonlocal connections_dialog
+        if connections_dialog is not None and connections_dialog.isVisible():
+            connections_dialog.raise_()
+            return
+        runtime.set_ui_busy(True)  # автозамена не мешает окну
+        connections_dialog = ConnectionsDialog(runtime)
+        connections_dialog.exec()
+        runtime.set_ui_busy(False)
+        connections_dialog = None
 
     def open_clipboard_window() -> None:
         """Открыть окно буфера обмена/шаблонов (из GUI-потока)."""
@@ -171,6 +179,7 @@ def _run_gui(runtime: Runtime) -> int:
         runtime,
         open_settings=open_settings,
         open_clipboard=open_clipboard_window,
+        open_connections=open_connections,
         on_quit=quit_app,
     )
     runtime.set_state_listener(tray.update_state)

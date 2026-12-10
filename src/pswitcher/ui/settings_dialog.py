@@ -45,11 +45,14 @@ from pswitcher.core.settings import (
     AIProfileSettings,
     AISettings,
     HotkeySettings,
+    NetworkSettings,
     Settings,
     SpellcheckSettings,
+    TranslateSettings,
 )
 from pswitcher.core.templates import TemplateEntry
 from pswitcher.runtime import Runtime
+from pswitcher.ui.workers import WordAddWorker, start_daemon
 
 #: подписи действий хоткеев (порядок = порядок в интерфейсе)
 ACTION_LABELS: dict[str, str] = {
@@ -60,6 +63,7 @@ ACTION_LABELS: dict[str, str] = {
     "check_typos": "Проверка опечаток (офлайн)",
     "check_spelling": "Проверка орфографии онлайн",
     "ai_correct": "AI-коррекция",
+    "translate_selection": "Перевод выделенного текста (LLM)",
     "clipboard_window": "Буфер обмена и шаблоны",
 }
 
@@ -139,10 +143,17 @@ class ConnectionTester(QObject):
 class SettingsDialog(QDialog):
     """Диалог настроек; «Сохранить» применяет настройки без перезапуска."""
 
-    def __init__(self, runtime: Runtime, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        runtime: Runtime,
+        parent: QWidget | None = None,
+        *,
+        open_connections: Any = None,
+    ) -> None:
         super().__init__(parent)
         self._runtime = runtime
         self._settings = runtime.settings
+        self._open_connections = open_connections
         # рабочая копия AI-профилей (правки до сохранения живут здесь)
         self._profiles: list[AIProfileSettings] = [
             _clone_profile(p) for p in self._settings.ai.profiles
@@ -154,6 +165,8 @@ class SettingsDialog(QDialog):
         ]
         # новый ключ, введённый в поле (None — оставить сохранённый)
         self._new_api_key: str | None = None
+        #: воркер добавления слова в словарь (пока идёт запрос к LLM)
+        self._word_worker: WordAddWorker | None = None
 
         self.setWindowTitle("Настройки P_Switcher")
         self.setMinimumWidth(640)
@@ -164,6 +177,8 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_autoreplace_tab(), "Автозамена")
         tabs.addTab(self._build_hotkeys_tab(), "Горячие клавиши")
         tabs.addTab(self._build_spellcheck_tab(), "Онлайн-проверка")
+        tabs.addTab(self._build_translate_tab(), "Перевод")
+        tabs.addTab(self._build_network_tab(), "Сеть")
         tabs.addTab(self._build_ai_tab(), "AI-подключения")
         tabs.addTab(self._build_exclusions_tab(), "Исключения")
         tabs.addTab(self._build_templates_tab(), "Шаблоны")
@@ -257,6 +272,70 @@ class SettingsDialog(QDialog):
         if sc.language in ("auto", "ru", "en"):
             self._lang_combo.setCurrentIndex(("auto", "ru", "en").index(sc.language))
         form.addRow("Язык проверки:", self._lang_combo)
+        return tab
+
+    def _build_translate_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        group = QGroupBox("Перевод выделенного текста через LLM")
+        group_layout = QFormLayout(group)
+        self._translate_target_combo = QComboBox()
+        for value, label in (
+            ("en", "на английский"),
+            ("ru", "на русский"),
+            ("auto", "автоматически (русский ↔ английский)"),
+        ):
+            self._translate_target_combo.addItem(label, value)
+        target = self._settings.translate.target_lang
+        if target in ("auto", "ru", "en"):
+            self._translate_target_combo.setCurrentIndex(
+                ("en", "ru", "auto").index(target)
+            )
+        group_layout.addRow("Переводить:", self._translate_target_combo)
+        hotkey = self._settings.hotkeys.translate_selection or "не назначен"
+        note = QLabel(
+            f"Горячая клавиша: {hotkey} (меняется на вкладке «Горячие "
+            "клавиши»). Перевод выполняется активным AI-подключением: "
+            "выделите текст и нажмите сочетание — перевод заменит выделение."
+        )
+        note.setWordWrap(True)
+        group_layout.addRow("", note)
+        layout.addWidget(group)
+        layout.addStretch(1)
+        return tab
+
+    def _build_network_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        group = QGroupBox("Отправка текста на сервисы")
+        group_layout = QVBoxLayout(group)
+        self._local_only_check = QCheckBox(
+            "Только внутренняя сеть — запретить сторонние сервисы"
+        )
+        self._local_only_check.setChecked(
+            self._settings.network.local_network_only
+        )
+        self._local_only_check.setToolTip(
+            "Онлайн-проверка орфографии и запросы к LLM будут работать "
+            "только для серверов внутренней сети"
+        )
+        group_layout.addWidget(self._local_only_check)
+        note = QLabel(
+            "В этом режиме текст пользователя отправляется только на "
+            "localhost и приватные адреса (10.x.x.x, 172.16–31.x.x, "
+            "192.168.x.x, домены .local/.lan/.internal). Публичные сервисы "
+            "— Яндекс Спеллер, api.languagetool.org, OpenRouter, Groq — "
+            "блокируются, пока режим включён. Автопереключение раскладки и "
+            "офлайн-проверка опечаток работают без сети в любом режиме."
+        )
+        note.setWordWrap(True)
+        group_layout.addWidget(note)
+        if self._open_connections is not None:
+            connections_btn = QPushButton("Проверить подключения…")
+            connections_btn.clicked.connect(self._open_connections)
+            group_layout.addWidget(connections_btn)
+        layout.addWidget(group)
+        layout.addStretch(1)
         return tab
 
     def _build_ai_tab(self) -> QWidget:
@@ -420,7 +499,31 @@ class SettingsDialog(QDialog):
 
     def _build_dicts_tab(self) -> QWidget:
         tab = QWidget()
-        layout = QFormLayout(tab)
+        outer = QVBoxLayout(tab)
+        new_word = QGroupBox("Новое слово (отбор через LLM)")
+        form = QFormLayout(new_word)
+        self._new_word_edit = QLineEdit()
+        self._new_word_edit.setPlaceholderText("слово, например: девопс")
+        form.addRow("Слово:", self._new_word_edit)
+        self._new_word_lang_combo = QComboBox()
+        for value, label in (
+            ("auto", "определить через LLM"),
+            ("ru", "русский"),
+            ("en", "английский"),
+        ):
+            self._new_word_lang_combo.addItem(label, value)
+        form.addRow("Язык:", self._new_word_lang_combo)
+        add_word_btn = QPushButton("Проверить и добавить")
+        add_word_btn.clicked.connect(self._add_word_to_dictionary)
+        form.addRow("", add_word_btn)
+        self._new_word_status = QLabel(
+            "LLM решает, настоящее ли это слово, и записывает его в словарь."
+        )
+        self._new_word_status.setWordWrap(True)
+        form.addRow("", self._new_word_status)
+        outer.addWidget(new_word)
+
+        layout = QFormLayout()
         self._dict_dir_edit = QLineEdit(self._settings.dict_dir)
         browse = QPushButton("Обзор…")
         browse.clicked.connect(self._browse_dict_dir)
@@ -436,7 +539,42 @@ class SettingsDialog(QDialog):
         )
         note.setWordWrap(True)
         layout.addRow("", note)
+        outer.addLayout(layout)
+        outer.addStretch(1)
         return tab
+
+    # --- новое слово в словарь (LLM-отбор) ---
+
+    def _add_word_to_dictionary(self) -> None:
+        """Запросить LLM-отбор слова и добавить его в пользовательский словарь."""
+        word = self._new_word_edit.text().strip()
+        if not word:
+            self._new_word_status.setText("Введите слово.")
+            return
+        if self._word_worker is not None:
+            return  # предыдущий запрос ещё идёт
+        lang = self._new_word_lang_combo.currentData() or "auto"
+        worker = WordAddWorker(self._runtime, word, lang)
+        self._word_worker = worker
+        worker.finished.connect(self._show_word_added)
+        start_daemon(worker.run)
+        self._new_word_status.setText("LLM проверяет слово…")
+
+    def _show_word_added(self, result: Any) -> None:
+        """Результат LLM-отбора (в GUI-потоке): статус и очистка поля."""
+        self._word_worker = None
+        ok = bool(getattr(result, "ok", False))
+        word = getattr(result, "word", "")
+        lang = getattr(result, "lang", "")
+        detail = getattr(result, "detail", "")
+        lang_note = f" ({lang.upper()})" if lang else ""
+        if ok:
+            self._new_word_status.setText(f"«{word}»{lang_note}: {detail}")
+            self._new_word_edit.clear()
+            # runtime мог назначить каталог словарей по умолчанию — покажем его
+            self._dict_dir_edit.setText(self._runtime.settings.dict_dir)
+        else:
+            self._new_word_status.setText(f"«{word}» не добавлено: {detail}")
 
     # --- AI-профили ---
 
@@ -606,6 +744,12 @@ class SettingsDialog(QDialog):
             languagetool_disable_style=self._lt_style_check.isChecked(),
             language=self._lang_combo.currentData() or "auto",
         )
+        translate = TranslateSettings(
+            target_lang=self._translate_target_combo.currentData() or "en"
+        )
+        network = NetworkSettings(
+            local_network_only=self._local_only_check.isChecked()
+        )
         self._stash_current_profile()
         ai = AISettings(
             profiles=[_clone_profile(p) for p in self._profiles],
@@ -644,6 +788,8 @@ class SettingsDialog(QDialog):
         new.min_word_len = self._min_len_spin.value()
         new.hotkeys = hotkeys
         new.spellcheck = sc
+        new.translate = translate
+        new.network = network
         new.ai = ai
         new.templates = templates
         new.excluded_apps = self._apps_editor.items()

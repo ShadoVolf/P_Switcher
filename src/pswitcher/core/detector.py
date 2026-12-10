@@ -107,3 +107,7 @@ class Detector:
         if converted in self._freq[target]:
             return "convert"
         return "keep"
+
+    def has_word(self, word: str, lang: Language) -> bool:
+        """Слово (в любом регистре) известно словарю языка."""
+        return word.lower() in self._freq[lang]

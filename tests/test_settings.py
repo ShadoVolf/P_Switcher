@@ -27,6 +27,7 @@ class TestDefaults:
             "check_spelling": Hotkey.parse("Ctrl+Alt+L"),
             "ai_correct": Hotkey.parse("Ctrl+Shift+F"),
             "clipboard_window": Hotkey.parse("Ctrl+`"),
+            "translate_selection": Hotkey.parse("Ctrl+Alt+T"),
         }
         assert hotkey_conflicts(s) == {}
 

@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
+from pswitcher.core import userdict
 from pswitcher.core.ai import AICorrectionError, AICorrector, AIProfile, KeyProtector
 from pswitcher.core.autoreplace import AutoReplace, apply_case_from_source
 from pswitcher.core.detector import (
@@ -34,8 +35,15 @@ from pswitcher.core.hotkeys import (
     SelectionToggler,
 )
 from pswitcher.core.layout import Language
+from pswitcher.core.netpolicy import NetworkPolicy
 from pswitcher.core.settings import Settings
-from pswitcher.core.spellcheck import SpellChecker, SpellcheckError, detect_language
+from pswitcher.core.spellcheck import (
+    DEFAULT_YANDEX_URL,
+    SpellChecker,
+    SpellcheckError,
+    detect_language,
+    make_spellchecker,
+)
 from pswitcher.core.spelling import OfflineTypoCorrector, SpellingConfig
 from pswitcher.core.templates import (
     TemplateEntry,
@@ -44,7 +52,10 @@ from pswitcher.core.templates import (
     template_action,
 )
 from pswitcher.core.textops import EditSpan, layout_convert_auto
+from pswitcher.core.translate import AITranslator
+from pswitcher.core.userdict import WordAddResult, default_dict_dir
 from pswitcher.core.vk_map import vks_to_word
+from pswitcher.core.wordjudge import AIWordJudge
 from pswitcher.win.keyboard_hook import KeyboardHook
 
 logger = logging.getLogger(__name__)
@@ -154,11 +165,15 @@ class Runtime:
         self._detector: Detector | None = None
         self._autoreplace: AutoReplace | None = None
         self._exclusions: Exclusions | None = None
-        self._spellchecker = spellchecker
         #: корректор из настроек (False — переопределён снаружи, не пересобираем)
         self._ai_corrector_external = ai_corrector is not None
+        #: сервис проверки из настроек (False — переопределён снаружи)
+        self._spellchecker_external = spellchecker is not None
         self._key_protector = key_protector
         self._ai_corrector = ai_corrector
+        self._spellchecker = spellchecker
+        #: сетевая политика («только внутренняя сеть»)
+        self._net_policy = NetworkPolicy()
         self._offline_corrector: OfflineTypoCorrector | None = None
         #: UI занят (открыто окно подтверждения) — автозамена и хоткеи подавлены
         self._ui_busy = False
@@ -181,6 +196,11 @@ class Runtime:
         return self._spellchecker
 
     @property
+    def network_policy(self) -> NetworkPolicy:
+        """Активная сетевая политика (режим «только внутренняя сеть»)."""
+        return self._net_policy
+
+    @property
     def key_protector(self) -> KeyProtector:
         """Протектор ключей API (шифрование ключа в окне настроек)."""
         if self._key_protector is not None:
@@ -194,6 +214,15 @@ class Runtime:
         merge_user_frequencies(freq, self.settings.dict_dir)
         # хоткеи шаблонов живут в матчере рядом с обычными действиями
         self._matcher.set_hotkeys(self._matcher_hotkeys())
+        self._net_policy = NetworkPolicy(self.settings.network.local_network_only)
+        if not self._spellchecker_external:
+            # сервис онлайн-проверки пересобирается из настроек
+            # (смена LanguageTool/Яндекс применяется без перезапуска)
+            self._spellchecker = make_spellchecker(
+                self.settings.spellcheck.service,
+                languagetool_url=self.settings.spellcheck.languagetool_url,
+                disable_style=self.settings.spellcheck.languagetool_disable_style,
+            )
         config = DetectorConfig(
             min_word_len=self.settings.min_word_len,
             excluded_words=frozenset(self.settings.excluded_words),
@@ -452,6 +481,8 @@ class Runtime:
             self.check_typos_offline()
         elif action == "ai_correct":
             self.ai_correct()
+        elif action == "translate_selection":
+            self.translate_selection()
         elif action == "clipboard_window":
             if self._ports.show_clipboard is not None:
                 self._ports.show_clipboard()
@@ -525,6 +556,8 @@ class Runtime:
         if self._spellchecker is None:
             logger.debug("check_spelling: сервис проверки не настроен")
             return
+        if not self._net_policy.guard(self.spellcheck_url(), what="Онлайн-проверка"):
+            return
         try:
             text = self._ports.copy_selection()
         except RuntimeError:
@@ -552,6 +585,23 @@ class Runtime:
             return configured  # type: ignore[return-value]
         return detect_language(text)
 
+    def spellcheck_url(self) -> str:
+        """URL активного сервиса онлайн-проверки (для сетевой политики и UI)."""
+        if self.settings.spellcheck.service == "languagetool":
+            return self.settings.spellcheck.languagetool_url
+        return DEFAULT_YANDEX_URL  # Яндекс Спеллер — всегда сторонний
+
+    def _ai_allowed(self) -> bool:
+        """Запросы к активному AI-профилю разрешены сетевой политикой."""
+        if self._ai_corrector is None:
+            return False
+        if not self._net_policy.local_network_only:
+            return True
+        # адрес профиля нужен только в ограничивающем режиме;
+        # корректоры без profile (подмены в тестах) блокируются как внешние
+        base_url = getattr(getattr(self._ai_corrector, "profile", None), "base_url", "")
+        return self._net_policy.guard(str(base_url), what="LLM-запрос")
+
     def ai_correct(self) -> None:
         """Ctrl+Shift+F: AI-коррекция выделенного (или последнего слова).
 
@@ -562,6 +612,8 @@ class Runtime:
         """
         if self._ai_corrector is None:
             logger.debug("ai_correct: AI не настроен")
+            return
+        if not self._ai_allowed():
             return
         try:
             text = self._ports.copy_selection()
@@ -589,6 +641,125 @@ class Runtime:
             )
             return
         self._ports.paste_text(correction.corrected)
+
+    def translate_selection(self) -> None:
+        """Ctrl+Alt+T: перевод выделенного текста через LLM.
+
+        Направление — из настроек (на английский / на русский /
+        автоматически: противоположный исходному). Без выделения
+        переводится последнее набранное слово. Перевод вставляется
+        вместо текста.
+        """
+        if self._ai_corrector is None:
+            logger.debug("translate_selection: AI не настроен")
+            return
+        if not self._ai_allowed():
+            return
+        try:
+            text = self._ports.copy_selection()
+        except RuntimeError:
+            text = None
+        if not text:
+            text = self._last_word()
+        if not text:
+            logger.debug("translate_selection: текста нет")
+            return
+        translator = AITranslator(self._ai_corrector)
+        try:
+            result = translator.translate(
+                text, self.settings.translate.target_lang
+            )
+        except AICorrectionError as exc:
+            logger.warning("перевод не удался: %s", exc)
+            return
+        if not result.translated.strip():
+            logger.debug("translate_selection: пустой перевод")
+            return
+        self._ports.paste_text(result.translated)
+        logger.info(
+            "перевод выполнен (%s -> %s, модель %s)",
+            result.source_lang,
+            result.target_lang,
+            result.model,
+        )
+
+    # --- пользовательский словарь (отбор слов через LLM) ---
+
+    def _user_dict_dir(self) -> Path:
+        """Каталог пользовательских словарей: из настроек или по умолчанию."""
+        if self.settings.dict_dir:
+            return Path(self.settings.dict_dir)
+        return default_dict_dir(self.settings_path)
+
+    def add_word_to_dictionary(self, word: str, lang: str = "auto") -> WordAddResult:
+        """Добавить слово в пользовательский словарь (отбор через LLM).
+
+        LLM решает, настоящее ли это слово и к какому языку относится;
+        подтверждённое слово попадает в en.txt/ru.txt каталога словарей,
+        ядро пересобирается (детектор сразу знает слово), настройки
+        сохраняются. Блокируется на запрос к LLM — вызывать из
+        фонового потока UI.
+        """
+        word = normalize_word(word)
+        if not word:
+            return WordAddResult(ok=False, detail="пустое слово")
+        assert self._detector is not None
+        known = [
+            lang_code
+            for lang_code in ("ru", "en")
+            if self._detector.has_word(word, lang_code)
+        ]
+        if known:
+            return WordAddResult(
+                ok=True,
+                word=word,
+                lang=known[0],
+                detail="слово уже в словаре",
+            )
+        if self._ai_corrector is None:
+            return WordAddResult(
+                ok=False,
+                word=word,
+                detail="LLM не настроен (добавьте AI-подключение в настройках)",
+            )
+        if not self._ai_allowed():
+            return WordAddResult(
+                ok=False,
+                word=word,
+                detail=(
+                    "запрос к LLM заблокирован режимом "
+                    "«только внутренняя сеть»"
+                ),
+            )
+        try:
+            judgment = AIWordJudge(self._ai_corrector).judge(word, lang)
+        except AICorrectionError as exc:
+            return WordAddResult(ok=False, word=word, detail=f"LLM не ответил: {exc}")
+        if not judgment.ok:
+            return WordAddResult(
+                ok=False,
+                word=word,
+                detail=judgment.reason or "LLM отклонил слово",
+            )
+        dict_dir = self._user_dict_dir()
+        added = userdict.add_word(dict_dir, judgment.lang, judgment.word)
+        if not added:
+            return WordAddResult(
+                ok=True,
+                word=judgment.word,
+                lang=judgment.lang,
+                detail="уже есть в пользовательском словаре",
+            )
+        if self.settings.dict_dir != str(dict_dir):
+            self.settings.dict_dir = str(dict_dir)
+        self._rebuild_core()  # детектор подхватил новое слово
+        self._save_settings()
+        return WordAddResult(
+            ok=True,
+            word=judgment.word,
+            lang=judgment.lang,
+            detail="добавлено в словарь (LLM подтвердил)",
+        )
 
     def check_typos_offline(self) -> None:
         """Офлайн-проверка выделенного текста по словарю (без интернета).

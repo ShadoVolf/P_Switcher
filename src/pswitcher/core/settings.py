@@ -34,6 +34,8 @@ class HotkeySettings:
     check_typos: str | None = None
     #: окно истории буфера обмена и шаблонов
     clipboard_window: str | None = "Ctrl+`"
+    #: перевод выделенного текста через LLM
+    translate_selection: str | None = "Ctrl+Alt+T"
 
     def specs(self) -> dict[str, str | None]:
         return {
@@ -45,6 +47,7 @@ class HotkeySettings:
             "ai_correct": self.ai_correct,
             "check_typos": self.check_typos,
             "clipboard_window": self.clipboard_window,
+            "translate_selection": self.translate_selection,
         }
 
     def parse(self) -> dict[str, Hotkey]:
@@ -127,6 +130,23 @@ class AISettings:
 
 
 @dataclasses.dataclass
+class NetworkSettings:
+    """Сетевая политика отправки текста на внешние сервисы."""
+
+    #: только внутренняя сеть: сторонние сервисы (онлайн-проверка,
+    #: внешние LLM) запрещены, разрешены localhost и приватные адреса
+    local_network_only: bool = False
+
+
+@dataclasses.dataclass
+class TranslateSettings:
+    """Настройки перевода выделенного текста через LLM."""
+
+    #: целевой язык: en | ru | auto (авто — противоположный исходному)
+    target_lang: str = "en"
+
+
+@dataclasses.dataclass
 class Settings:
     """Настройки P_Switcher (разделы добавляются по этапам плана)."""
 
@@ -141,6 +161,10 @@ class Settings:
     excluded_words: list[str] = dataclasses.field(default_factory=list)
     spellcheck: SpellcheckSettings = dataclasses.field(default_factory=SpellcheckSettings)
     ai: AISettings = dataclasses.field(default_factory=AISettings)
+    #: перевод выделенного текста через LLM
+    translate: TranslateSettings = dataclasses.field(default_factory=TranslateSettings)
+    #: сетевая политика (только внутренняя сеть)
+    network: NetworkSettings = dataclasses.field(default_factory=NetworkSettings)
     #: каталог с пользовательскими частотными словарями (en.txt / ru.txt)
     dict_dir: str = ""
     #: шаблоны текста ({date}/{time}/{datetime}), хоткей у каждого
@@ -157,6 +181,8 @@ class Settings:
             "excluded_words": list(self.excluded_words),
             "spellcheck": dataclasses.asdict(self.spellcheck),
             "ai": dataclasses.asdict(self.ai),
+            "translate": dataclasses.asdict(self.translate),
+            "network": dataclasses.asdict(self.network),
             "dict_dir": self.dict_dir,
             "templates": [dataclasses.asdict(t) for t in self.templates],
             "autostart": self.autostart,
@@ -184,6 +210,22 @@ class Settings:
                     if hasattr(sc, k) and isinstance(v, type(getattr(sc, k))):
                         setattr(sc, k, v)
                 settings.spellcheck = sc
+            elif field.name == "translate":
+                # секция — словарь; не-словарь игнорируется (тип: TranslateSettings)
+                if isinstance(value, dict):
+                    tr = TranslateSettings()
+                    target = value.get("target_lang")
+                    if isinstance(target, str) and target in ("auto", "ru", "en"):
+                        tr.target_lang = target
+                    settings.translate = tr
+            elif field.name == "network":
+                # секция — словарь; не-словарь игнорируется (тип: NetworkSettings)
+                if isinstance(value, dict):
+                    net = NetworkSettings()
+                    local_only = value.get("local_network_only")
+                    if isinstance(local_only, bool):
+                        net.local_network_only = local_only
+                    settings.network = net
             elif field.name == "ai" and isinstance(value, dict):
                 ai = AISettings()
                 active = value.get("active_profile")

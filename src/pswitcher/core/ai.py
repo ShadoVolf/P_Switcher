@@ -172,8 +172,8 @@ class AICorrector:
                 logger.warning("не удалось расшифровать ключ API: %s", exc)
         return headers
 
-    def _request_one(self, model: str, text: str, lang_hint: str) -> str:
-        """Один запрос к модели; возвращает исправленный текст.
+    def _request_one(self, model: str, system_prompt: str, user_prompt: str) -> str:
+        """Один запрос к модели; возвращает текст ответа.
 
         Поднимает AICorrectionError при сетевой ошибке или пустом ответе.
         """
@@ -181,11 +181,8 @@ class AICorrector:
             "model": model,
             "temperature": 0,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"Проверь текст (язык: {lang_hint}):\n{text}",
-                },
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
             ],
         }
         url = self.profile.base_url.rstrip("/") + "/chat/completions"
@@ -201,13 +198,13 @@ class AICorrector:
             raise AICorrectionError(f"{model}: пустой ответ")
         return content
 
-    def check(self, text: str, lang: str = "auto") -> AICorrection:
-        """Исправить текст: основная и запасные модели параллельно.
+    def ask(self, system_prompt: str, user_prompt: str) -> tuple[str, str]:
+        """Спросить модели профиля с произвольным промптом.
 
-        Побеждает первый нормальный ответ (не ошибка, не пустой).
+        Основная и запасные модели запускаются параллельно; побеждает
+        первый нормальный ответ. Возвращает (ответ, имя модели).
+        Общий вход для коррекции, перевода и отбора слов для словаря.
         """
-        if not text.strip():
-            return AICorrection(text=text, corrected=text, model=self.profile.model)
         models = [self.profile.model, *self.profile.fallback_models]
         models = [m for m in models if m]
         if not models:
@@ -216,11 +213,11 @@ class AICorrector:
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(models))
         try:
             futures = {
-                pool.submit(self._request_one, model, text, lang): model
+                pool.submit(self._request_one, model, system_prompt, user_prompt): model
                 for model in models
             }
             errors: list[str] = []
-            corrected: str | None = None
+            answer: str | None = None
             winner: str | None = None
             for future in concurrent.futures.as_completed(futures):
                 model = futures[future]
@@ -234,20 +231,32 @@ class AICorrector:
                     errors.append(f"{model}: {exc}")
                     continue
                 # первый нормальный ответ — побеждает
-                corrected, winner = result, model
+                answer, winner = result, model
                 break
-            if corrected is None:
+            if answer is None:
                 raise AICorrectionError(
                     "ни одна модель не ответила: " + "; ".join(errors)
                 )
         finally:
             # не ждём остальные модели
             pool.shutdown(wait=False, cancel_futures=True)
+        return answer, winner or self.profile.model
+
+    def check(self, text: str, lang: str = "auto") -> AICorrection:
+        """Исправить текст: основная и запасные модели параллельно.
+
+        Побеждает первый нормальный ответ (не ошибка, не пустой).
+        """
+        if not text.strip():
+            return AICorrection(text=text, corrected=text, model=self.profile.model)
+        corrected, model = self.ask(
+            SYSTEM_PROMPT, f"Проверь текст (язык: {lang}):\n{text}"
+        )
         edits = compute_edits(text, corrected)
         return AICorrection(
             text=text,
             corrected=corrected,
-            model=winner or self.profile.model,
+            model=model,
             too_many_edits=len(edits) >= self.max_edits_warning,
         )
 
@@ -255,7 +264,7 @@ class AICorrector:
         """Проверка подключения из настроек: короткий запрос «пиши ok»."""
         try:
             reply = self._request_one(
-                self.profile.model, "ok", "любой"
+                self.profile.model, SYSTEM_PROMPT, "Проверка подключения: напиши ok."
             )
         except AICorrectionError as exc:
             return AIConnectionTest(ok=False, model=self.profile.model, detail=str(exc))
