@@ -49,6 +49,18 @@
     </div>
     <p class="muted">Переключение раскладки и AI-профиль работают так же, как хоткеи и меню трея.</p>
 
+    <h2>Монитор ресурсов</h2>
+    <div class="grid" id="metrics">
+      <div class="cell"><span class="label">Процесс: CPU</span><b id="m-proc-cpu">-</b></div>
+      <div class="cell"><span class="label">Процесс: память</span><b id="m-proc-rss">-</b></div>
+      <div class="cell"><span class="label">Процесс: потоки</span><b id="m-proc-threads">-</b></div>
+      <div class="cell"><span class="label">Процесс: работает</span><b id="m-proc-uptime">-</b></div>
+      <div class="cell"><span class="label">Система: CPU</span><b id="m-sys-cpu">-</b></div>
+      <div class="cell"><span class="label">Система: память</span><b id="m-sys-ram">-</b></div>
+    </div>
+    <p id="metrics-hint" class="muted">Память процесса - столько занято этой программой (как в диспетчере задач).</p>
+    <p id="metrics-note" class="error" hidden></p>
+
     <h2>Слово в исключения</h2>
     <div class="row">
       <input id="word" placeholder="слово" autocomplete="off">

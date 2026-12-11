@@ -265,6 +265,59 @@ class TestWordDict:
         release.set()
 
 
+class TestMetrics:
+    """Монитор ресурсов: эндпоинт и живые метрики в WebSocket."""
+
+    def test_metrics_endpoint_with_fake_provider(self) -> None:
+        client, _runtime, _fake = make_client()
+
+        class FakeMetrics:
+            def sample(self) -> dict:
+                return {
+                    "available": True,
+                    "process": {"pid": 1, "cpu": 12.5, "rss": 4096, "threads": 3, "uptime_s": 60},
+                    "system": {"cpu": 40.0, "ram_used": 8, "ram_total": 16, "ram_percent": 50.0},
+                }
+
+        client.app.state.metrics = FakeMetrics()
+        data = client.get("/api/metrics").json()
+        assert data["available"] is True
+        assert data["process"]["cpu"] == 12.5
+        assert data["process"]["rss"] == 4096
+        assert data["system"]["ram_percent"] == 50.0
+
+    def test_metrics_default_provider_shape(self) -> None:
+        """psutil есть (dev-зависимость) - живые метрики этого процесса."""
+        pytest.importorskip("psutil")
+        client, _runtime, _fake = make_client()
+        data = client.get("/api/metrics").json()
+        assert data["available"] is True
+        assert data["process"]["pid"] > 0
+        assert data["process"]["rss"] > 0
+        assert data["process"]["threads"] >= 1
+        assert data["system"]["ram_total"] > 0
+
+    def test_ws_sends_metrics_messages(self) -> None:
+        client, _runtime, _fake = make_client()
+        with client as c, c.websocket_connect("/ws") as ws:
+            first = ws.receive_json()
+            assert first["type"] == "status"
+            for _ in range(10):
+                msg = ws.receive_json()
+                if msg["type"] == "metrics":
+                    break
+            else:
+                pytest.fail("метрики не пришли в WebSocket")
+            assert msg["data"]["available"] in (True, False)
+
+    def test_metrics_without_psutil_reports_unavailable(self) -> None:
+        from pswitcher.webconsole import MetricsProvider
+
+        provider = MetricsProvider()
+        provider._psutil = None  # имитация отсутствия psutil
+        assert provider.sample() == {"available": False}
+
+
 class TestConsoleLifecycle:
     """Жизненный цикл консоли вне HTTP: url для открытия из трея."""
 

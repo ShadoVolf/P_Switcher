@@ -20,6 +20,7 @@ dependencies = [
 web = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "psutil>=5.9",
 ]
 dev = [
     "pytest>=8.0",
@@ -28,6 +29,7 @@ dev = [
     "mypy>=1.10",
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "psutil>=5.9",
 ]
 
 [project.scripts]
@@ -69,6 +71,10 @@ no_implicit_optional = true
 [[tool.mypy.overrides]]
 module = "pswitcher.core.*"
 strict = true
+
+[[tool.mypy.overrides]]
+module = "psutil"
+ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = [

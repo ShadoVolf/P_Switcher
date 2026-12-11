@@ -18,6 +18,7 @@ AI-профилей отдаются маской «****» и не переза�
 
 API:
   GET  /api/status          — состояние приложения
+  GET  /api/metrics         — монитор ресурсов (процесс + система)
   POST /api/autoreplace     — вкл/выкл автозамену {"enabled": bool}
   POST /api/layout          — сменить раскладку EN<->RU активного окна
   POST /api/word/exclude    — слово в исключения {"word": str}
@@ -27,7 +28,7 @@ API:
   GET  /api/settings        — настройки (маскированные)
   PUT  /api/settings        — применить настройки (как config.json)
   GET  /api/logs?limit=N    — последние записи журнала (<= 500)
-  WS   /ws                  — статус раз в 2 с + новые записи журнала
+  WS   /ws                  — статус и метрики раз в 2 с + новые записи журнала
   GET  /                    — интерфейс консоли (pswitcher/webstatic/)
 """
 
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import secrets
 import threading
 import time
@@ -290,6 +292,65 @@ def _sync_autostart(enabled: bool) -> None:
         logger.warning("автозапуск не применён: %s", exc)
 
 
+class MetricsProvider:
+    """Монитор ресурсов: процесс приложения и система целиком.
+
+    psutil необязателен: без него sample() отдаёт {"available": False}
+    (интерфейс показывает подсказку), приложение продолжает работать.
+    cpu_percent требует двух вызовов с интервалом: первый тик отдаёт
+    0.0, живые значения — со второго (пингер шлёт метрики раз в 2 с).
+    Память процесса — RSS (working set): то, что видно в диспетчере
+    задач для занятой этой программой памяти.
+    """
+
+    def __init__(self, pid: int | None = None) -> None:
+        self._psutil: Any = None
+        self._proc: Any = None
+        self._started = time.time()
+        try:
+            import psutil
+        except ImportError:
+            return
+        self._psutil = psutil
+        try:
+            self._proc = psutil.Process(pid if pid is not None else os.getpid())
+            # первый вызов задаёт базу отсчёта процессора (возвращает 0.0)
+            self._proc.cpu_percent(interval=None)
+            psutil.cpu_percent(interval=None)
+        except Exception:
+            # процесс мог завершиться между созданием и замером
+            self._psutil = None
+            self._proc = None
+
+    def sample(self) -> dict[str, Any]:
+        """Текущий снимок метрик (сбой любого поля — available: False)."""
+        psutil = self._psutil
+        if psutil is None or self._proc is None:
+            return {"available": False}
+        try:
+            mem = self._proc.memory_info()
+            sys_mem = psutil.virtual_memory()
+            return {
+                "available": True,
+                "process": {
+                    "pid": self._proc.pid,
+                    "cpu": self._proc.cpu_percent(interval=None),
+                    "rss": mem.rss,
+                    "threads": self._proc.num_threads(),
+                    "uptime_s": max(0, int(time.time() - self._started)),
+                },
+                "system": {
+                    "cpu": psutil.cpu_percent(interval=None),
+                    "ram_used": sys_mem.used,
+                    "ram_total": sys_mem.total,
+                    "ram_percent": sys_mem.percent,
+                },
+            }
+        except Exception:
+            logger.debug("метрики недоступны", exc_info=True)
+            return {"available": False}
+
+
 class WordDictJob:
     """Фоновая задача «слово в словарь» (single-flight).
 
@@ -338,6 +399,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     """Собрать FastAPI-приложение консоли поверх работающего Runtime."""
     log_handler = RingLogHandler()
     broadcaster = Broadcaster()
+    metrics = MetricsProvider()
     log_handler.on_record = lambda entry: broadcaster.put_threadsafe(
         {"type": "log", "record": entry}
     )
@@ -365,12 +427,14 @@ def create_app(runtime: Runtime) -> FastAPI:
         broadcaster.attach_loop(asyncio.get_running_loop())
 
         async def pinger() -> None:
-            """Периодический статус всем подключениям (из цикла)."""
+            """Периодические статус и метрики всем подключениям (из цикла)."""
             try:
                 while True:
                     broadcaster.put(
                         {"type": "status", "data": _status_payload(runtime)}
                     )
+                    provider: MetricsProvider = app.state.metrics
+                    broadcaster.put({"type": "metrics", "data": provider.sample()})
                     await asyncio.sleep(WS_STATUS_INTERVAL)
             except asyncio.CancelledError:
                 pass
@@ -385,10 +449,20 @@ def create_app(runtime: Runtime) -> FastAPI:
     app.state.log_handler = log_handler
     app.state.broadcaster = broadcaster
     app.state.word_job = WordDictJob()
+    app.state.metrics = metrics
 
     @app.get("/api/status")
     def get_status(_: None = Depends(_require_token)) -> dict[str, Any]:
         return _status_payload(runtime)
+
+    @app.get("/api/metrics")
+    def get_metrics(_token: None = Depends(_require_token)) -> dict[str, Any]:
+        """Монитор ресурсов: CPU/память процесса приложения и системы.
+
+        Провайдер читается из app.state: тесты подменяют его фейком.
+        """
+        provider: MetricsProvider = app.state.metrics
+        return provider.sample()
 
     @app.post("/api/autoreplace")
     def post_autoreplace(

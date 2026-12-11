@@ -1076,12 +1076,56 @@ function startWs() {
   };
 }
 
+function fmtBytes(n) {
+  const num = Number(n);
+  if (!isFinite(num) || num < 0) {
+    return "-";
+  }
+  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let v = num;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return (i === 0 ? v : v.toFixed(1)) + " " + units[i];
+}
+
+function fmtUptime(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h > 0) {
+    return h + " ч " + m + " мин";
+  }
+  if (m > 0) {
+    return m + " мин";
+  }
+  return s + " с";
+}
+
 function renderMetrics(m) {
-  const box = $("metrics");
-  if (!box) {
+  const note = $("metrics-note");
+  if (!note || !$("metrics")) {
     return;
   }
-  box.textContent = m && m.available ? "" : "Метрики недоступны: не установлен psutil.";
+  if (!m || !m.available) {
+    note.hidden = false;
+    note.textContent = "Метрики недоступны: не установлен psutil (pip install psutil).";
+    for (const id of ["m-proc-cpu", "m-proc-rss", "m-proc-threads", "m-proc-uptime", "m-sys-cpu", "m-sys-ram"]) {
+      $(id).textContent = "-";
+    }
+    return;
+  }
+  note.hidden = true;
+  $("m-proc-cpu").textContent = Number(m.process.cpu).toFixed(1) + " %";
+  $("m-proc-rss").textContent = fmtBytes(m.process.rss);
+  $("m-proc-threads").textContent = String(m.process.threads);
+  $("m-proc-uptime").textContent = fmtUptime(m.process.uptime_s);
+  $("m-sys-cpu").textContent = Number(m.system.cpu).toFixed(1) + " %";
+  $("m-sys-ram").textContent =
+    fmtBytes(m.system.ram_used) + " / " + fmtBytes(m.system.ram_total) +
+    " (" + Number(m.system.ram_percent).toFixed(0) + " %)";
 }
 
 async function init() {
