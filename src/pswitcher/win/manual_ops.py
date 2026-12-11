@@ -37,10 +37,22 @@ def copy_selection(timeout_ms: int = 300, *, retries: int = 15) -> str | None:
     Физически зажатые модификаторы (Shift у Shift+Pause, Alt у
     Ctrl+Alt+T) отпускаются перед Ctrl+C и возвращаются после — иначе
     приложение видит Ctrl+Shift+C/Ctrl+Alt+C и копирование не происходит.
+
+    Буфер с невосстановимым содержимым (скопированные файлы CF_HDROP и
+    прочие форматы вне текста/картинки) не трогается вовсе: прежняя
+    версия опустошала его и восстанавливала только текст — файлы
+    терялись, «Вставить» в Проводнике оставался неактивным (#37).
     """
     released = release_user_modifiers()
     try:
-        with clipboard.temporary_text(""):
+        snap = clipboard.snapshot()
+        if not snap.restorable:
+            logger.debug(
+                "copy_selection: буфер с невосстановимым содержимым — проба пропущена"
+            )
+            return None
+        try:
+            clipboard.set_text("")
             send_combo(VK_CONTROL, ord("C"))
             deadline = time.monotonic() + timeout_ms / 1000.0
             for _ in range(retries):
@@ -53,6 +65,8 @@ def copy_selection(timeout_ms: int = 300, *, retries: int = 15) -> str | None:
                     return text
                 if time.monotonic() >= deadline:
                     break
+        finally:
+            clipboard.restore(snap)
     finally:
         restore_user_modifiers(released)
     return None

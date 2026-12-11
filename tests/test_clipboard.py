@@ -1,12 +1,21 @@
 """Тесты логики буфера обмена (без WinAPI)."""
 
 from pswitcher.win.clipboard import (
+    CF_DIB,
+    CF_DIBV5,
+    CF_HDROP,
+    CF_LOCALE,
+    CF_OEMTEXT,
+    CF_PALETTE,
+    CF_TEXT,
+    CF_UNICODETEXT,
     DEFAULT_PASSWORD_MANAGERS,
     ClipboardHistory,
     ClipboardSnapshot,
     HistoryEntry,
     dib_dimensions,
     dib_to_bmp_bytes,
+    formats_restorable,
 )
 
 
@@ -57,6 +66,48 @@ class TestDefaults:
     def test_snapshot_dataclass(self) -> None:
         s = ClipboardSnapshot(text="hi", has_text=True)
         assert s.has_text and s.text == "hi"
+
+
+class TestSnapshotRestorable:
+    """Какие наборы форматов снимок восстанавливает целиком (#37)."""
+
+    def test_text_only(self) -> None:
+        assert formats_restorable([CF_UNICODETEXT]) is True
+
+    def test_text_with_system_companions(self) -> None:
+        # CF_TEXT/CF_OEMTEXT/CF_LOCALE система создаёт к Unicode-тексту сама
+        assert formats_restorable([CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE])
+
+    def test_dib_with_palette(self) -> None:
+        assert formats_restorable([CF_DIB, CF_PALETTE])
+
+    def test_empty_clipboard(self) -> None:
+        assert formats_restorable([]) is True
+
+    def test_file_drop_not_restorable(self) -> None:
+        assert formats_restorable([CF_HDROP]) is False
+
+    def test_text_plus_files_not_restorable(self) -> None:
+        assert formats_restorable([CF_UNICODETEXT, CF_HDROP]) is False
+
+    def test_dibv5_not_restorable(self) -> None:
+        assert formats_restorable([CF_DIBV5]) is False
+
+    def test_registered_format_not_restorable(self) -> None:
+        # зарегистрированные форматы приложений (RTF, HTML) — id > 0xC000
+        assert formats_restorable([CF_UNICODETEXT, 49161]) is False
+
+    def test_snapshot_defaults_restorable(self) -> None:
+        s = ClipboardSnapshot(text="hi", has_text=True)
+        assert s.restorable is True and s.dib is None and s.has_dib is False
+
+    def test_snapshot_not_restorable(self) -> None:
+        s = ClipboardSnapshot(text=None, has_text=False, restorable=False)
+        assert s.restorable is False
+
+    def test_snapshot_with_image(self) -> None:
+        s = ClipboardSnapshot(text=None, has_text=False, dib=b"\x01", has_dib=True)
+        assert s.has_dib and s.dib == b"\x01"
 
 
 class TestImageHelpers:

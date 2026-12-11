@@ -25,7 +25,24 @@ logger = logging.getLogger(__name__)
 
 CF_UNICODETEXT = 13
 CF_DIB = 8
+CF_TEXT = 1
+CF_OEMTEXT = 7
+CF_PALETTE = 9
+CF_LOCALE = 16
+CF_HDROP = 15
+CF_DIBV5 = 17
 GMEM_MOVEABLE = 0x0002
+
+#: форматы, которые снимок буфера сохраняет целиком и умеет вернуть:
+#: Unicode-текст (спутники CF_TEXT/CF_OEMTEXT/CF_LOCALE система создаёт
+#: к нему сама) и картинка CF_DIB (CF_PALETTE — сопутствующая палитра,
+#: дублируется в заголовке DIB). Всё прочее — CF_HDROP (скопированные
+#: файлы), CF_DIBV5, CF_BITMAP и зарегистрированные форматы приложений
+#: (RTF, HTML) — восстановить нельзя: проба выделения обязана отступить,
+#: не затирая чужое содержимое (#37)
+_RESTORABLE_FORMATS: frozenset[int] = frozenset(
+    {CF_TEXT, CF_OEMTEXT, CF_DIB, CF_PALETTE, CF_UNICODETEXT, CF_LOCALE}
+)
 
 # имена процессов менеджеров паролей (lowercase, без .exe обязательно)
 DEFAULT_PASSWORD_MANAGERS: frozenset[str] = frozenset(
@@ -54,10 +71,20 @@ ClipKind = Literal["text", "image", "empty", "other"]
 
 @dataclasses.dataclass(frozen=True)
 class ClipboardSnapshot:
-    """Снимок текстового содержимого (для временной подмены)."""
+    """Снимок содержимого буфера: текст и/или изображение.
+
+    restorable=False — в буфере есть форматы, которые снимок не
+    восстанавливает (файлы CF_HDROP и прочие чужие): restore обязан
+    отказаться от записи, чтобы подмена не уничтожила чужое содержимое.
+    """
 
     text: str | None
     has_text: bool
+    #: сырые байты DIB (CF_DIB), если в буфере было изображение
+    dib: bytes | None = None
+    has_dib: bool = False
+    #: True — в буфере не было форматов вне _RESTORABLE_FORMATS
+    restorable: bool = True
 
 
 @dataclasses.dataclass
@@ -133,6 +160,8 @@ if sys.platform == "win32":
     _user32.SetClipboardData.restype = wintypes.HANDLE
     _user32.IsClipboardFormatAvailable.argtypes = (wintypes.UINT,)
     _user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+    _user32.EnumClipboardFormats.argtypes = (wintypes.UINT,)
+    _user32.EnumClipboardFormats.restype = wintypes.UINT
     _user32.GetForegroundWindow.argtypes = ()
     _user32.GetForegroundWindow.restype = wintypes.HWND
     _user32.GetWindowThreadProcessId.argtypes = (
@@ -191,6 +220,38 @@ def _open_clipboard(retries: int = 5, delay: float = 0.02) -> bool:
     return False
 
 
+def formats_restorable(formats: Iterable[int]) -> bool:
+    """True, если все форматы снимок умеет восстанавливать (текст/картинка).
+
+    Платформонезависимая чистая логика (покрыта тестами). Пустой набор —
+    пустой буфер: восстановление пустоты доступно любому (#37).
+    """
+    return all(fmt in _RESTORABLE_FORMATS for fmt in formats)
+
+
+def foreign_content_present() -> bool:
+    """True — в буфере есть форматы вне снимка (CF_HDROP и прочие).
+
+    Одна попытка OpenClipboard без ретраев: вызов живёт в том числе в
+    потоке mouse-хука (решение о перехвате ПКМ) — задержки там недопустимы.
+    Занятый буфер читается как «чужой»: лучше не взять клик, чем затереть
+    чужое содержимое. Не-Windows — False (буфера нет) (#37).
+    """
+    if sys.platform != "win32" or _user32 is None:
+        return False
+    if not _user32.OpenClipboard(None):
+        return True
+    try:
+        fmt = _user32.EnumClipboardFormats(0)
+        formats: list[int] = []
+        while fmt:
+            formats.append(fmt)
+            fmt = _user32.EnumClipboardFormats(fmt)
+        return not formats_restorable(formats)
+    finally:
+        _user32.CloseClipboard()
+
+
 def get_text() -> str | None:
     """Прочитать Unicode-текст из буфера или None, если текста нет."""
     _require_win32()
@@ -243,31 +304,41 @@ def get_dib() -> bytes | None:
         _user32.CloseClipboard()
 
 
+def _alloc_set(fmt: int, data: bytes) -> bool:
+    """Выделить глобальную память и положить данные в уже открытый буфер.
+
+    Вызывается только между OpenClipboard/CloseClipboard. После успешного
+    SetClipboardData память принадлежит системе (free нельзя).
+    """
+    assert _user32 is not None and _kernel32 is not None
+    if not data:
+        return False
+    hmem = _kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    if not hmem:
+        return False
+    ptr = _kernel32.GlobalLock(hmem)
+    if not ptr:
+        _kernel32.GlobalFree(hmem)
+        return False
+    ctypes.memmove(ptr, data, len(data))
+    _kernel32.GlobalUnlock(hmem)
+    if not _user32.SetClipboardData(fmt, hmem):
+        _kernel32.GlobalFree(hmem)
+        return False
+    return True
+
+
 def set_text(text: str) -> bool:
     """Записать Unicode-текст в буфер (очищает прежнее содержимое)."""
     _require_win32()
-    assert _user32 is not None and _kernel32 is not None
+    assert _user32 is not None
     # UTF-16 LE + NUL
-    data = (text + "\0").encode("utf-16le")
     if not _open_clipboard():
         logger.warning("OpenClipboard failed (set_text)")
         return False
     try:
         _user32.EmptyClipboard()
-        hmem = _kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
-        if not hmem:
-            return False
-        ptr = _kernel32.GlobalLock(hmem)
-        if not ptr:
-            _kernel32.GlobalFree(hmem)
-            return False
-        ctypes.memmove(ptr, data, len(data))
-        _kernel32.GlobalUnlock(hmem)
-        if not _user32.SetClipboardData(CF_UNICODETEXT, hmem):
-            _kernel32.GlobalFree(hmem)
-            return False
-        # система владеет hmem после успешного SetClipboardData
-        return True
+        return _alloc_set(CF_UNICODETEXT, (text + "\0").encode("utf-16le"))
     finally:
         _user32.CloseClipboard()
 
@@ -275,7 +346,7 @@ def set_text(text: str) -> bool:
 def set_dib(dib: bytes) -> bool:
     """Записать изображение (CF_DIB) в буфер."""
     _require_win32()
-    assert _user32 is not None and _kernel32 is not None
+    assert _user32 is not None
     if not dib:
         return False
     if not _open_clipboard():
@@ -283,48 +354,81 @@ def set_dib(dib: bytes) -> bool:
         return False
     try:
         _user32.EmptyClipboard()
-        hmem = _kernel32.GlobalAlloc(GMEM_MOVEABLE, len(dib))
-        if not hmem:
-            return False
-        ptr = _kernel32.GlobalLock(hmem)
-        if not ptr:
-            _kernel32.GlobalFree(hmem)
-            return False
-        ctypes.memmove(ptr, dib, len(dib))
-        _kernel32.GlobalUnlock(hmem)
-        if not _user32.SetClipboardData(CF_DIB, hmem):
-            _kernel32.GlobalFree(hmem)
-            return False
-        return True
+        return _alloc_set(CF_DIB, dib)
     finally:
         _user32.CloseClipboard()
 
 
 def snapshot() -> ClipboardSnapshot:
-    """Снимок текущего текстового содержимого."""
+    """Снимок содержимого буфера: текст + изображение.
+
+    restorable=False, когда в буфере есть форматы вне _RESTORABLE_FORMATS
+    (например, скопированные файлы CF_HDROP): восстановление такой буфер
+    затёрло бы — restore обязан отказаться от записи (#37).
+    """
     try:
-        t = get_text()
+        if foreign_content_present():
+            return ClipboardSnapshot(text=None, has_text=False, restorable=False)
+        text = get_text()
+        dib = get_dib()
+        return ClipboardSnapshot(
+            text=text,
+            has_text=text is not None,
+            dib=dib,
+            has_dib=dib is not None,
+        )
     except RuntimeError:
         return ClipboardSnapshot(text=None, has_text=False)
-    return ClipboardSnapshot(text=t, has_text=t is not None)
 
 
 def restore(snap: ClipboardSnapshot) -> bool:
-    """Восстановить текстовый снимок (если был текст)."""
-    if not snap.has_text or snap.text is None:
+    """Восстановить текст и/или изображение из снимка.
+
+    False — восстанавливать нечего, буфер недоступен или снимок
+    нересторабельный: запись перезаписала бы чужие форматы (файлы
+    CF_HDROP и прочие), которых в снимке нет (#37).
+    """
+    if not snap.restorable or not (snap.has_text or snap.has_dib):
         return False
     try:
-        return set_text(snap.text)
+        return _restore_unlocked(snap)
     except RuntimeError:
         return False
+
+
+def _restore_unlocked(snap: ClipboardSnapshot) -> bool:
+    """Запись снимка в буфер: платформенная часть restore (#37)."""
+    _require_win32()
+    assert _user32 is not None
+    if not _open_clipboard():
+        logger.warning("OpenClipboard failed (restore)")
+        return False
+    try:
+        _user32.EmptyClipboard()
+        ok = True
+        if snap.has_dib and snap.dib:
+            ok = _alloc_set(CF_DIB, snap.dib) and ok
+        if snap.has_text and snap.text is not None:
+            data = (snap.text + "\0").encode("utf-16le")
+            ok = _alloc_set(CF_UNICODETEXT, data) and ok
+        return ok
+    finally:
+        _user32.CloseClipboard()
 
 
 @contextmanager
 def temporary_text(text: str) -> Iterator[None]:
-    """Подменить буфер на `text`, по выходе восстановить прежнее."""
+    """Подменить буфер на `text`, по выходе восстановить прежнее.
+
+    Буфер с невосстановимым содержимым (скопированные файлы и прочие
+    чужие форматы) не подменяется: подмена опустошала бы его
+    EmptyClipboard-ом, а восстановление вернуло бы только текст —
+    чужое содержимое терялось безвозвратно (#37).
+    """
     snap = snapshot()
     try:
-        set_text(text)
+        if snap.restorable:
+            set_text(text)
         yield
     finally:
         restore(snap)
