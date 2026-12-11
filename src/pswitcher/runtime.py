@@ -167,15 +167,25 @@ CONFIG_ENV_VAR = "PSWITCHER_CONFIG"
 
 
 def program_dir() -> Path:
-    """Каталог программы: рядом с exe (PyInstaller) или корень клона.
+    """Каталог программы: рядом с exe (PyInstaller, Nuitka) или корень клона.
 
     В onefile-сборке PyInstaller код исполняется из временного каталога
     распаковки (_MEIPASS), но sys.executable всегда указывает на сам exe —
-    portable-настройки берём именно оттуда. Без сборки (запуск из исходников)
-    это корень клона репозитория (рядом с pyproject.toml); при установке pip
-    — каталог пакета в site-packages.
+    portable-настройки берём именно оттуда. В сборке Nuitka (onefile,
+    standalone) sys.frozen не ставится вовсе (nuitka.net, Tips); признак
+    компиляции — атрибут __compiled__ у compiled-модуля, а путь к самому
+    exe — sys.argv[0]: sys.executable в onefile-режиме указывает на
+    распакованную копию во временном каталоге ({CACHE_DIR}/...), куда
+    настройки класть нельзя. Без сборки (запуск из исходников) это корень
+    клона репозитория (рядом с pyproject.toml); при установке pip — каталог
+    пакета в site-packages.
     """
-    if getattr(sys, "frozen", False):
+    if "__compiled__" in globals():  # Nuitka (одна compiled-версия runtime.py в exe)
+        nuitka_exe = Path(sys.argv[0]).resolve()
+        if nuitka_exe.is_file():
+            return nuitka_exe.parent
+        return Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False):  # PyInstaller
         return Path(sys.executable).resolve().parent
     package_root = Path(__file__).resolve().parents[1]  # src/ или site-packages/
     repo_root = package_root.parent

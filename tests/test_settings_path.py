@@ -54,6 +54,52 @@ class TestPortablePath:
         assert (program_dir() / "pyproject.toml").is_file()
 
 
+class TestNuitkaPortablePath:
+    """Nuitka не ставит sys.frozen: ветка program_dir по __compiled__.
+
+    Атрибут __compiled__ добавляется Nuitka в словарь каждого compiled-
+    модуля, поэтому для теста его достаточно положить в runtime.__dict__
+    (globals() функции — это словарь определяющего модуля).
+    """
+
+    def test_nuitka_argv0_exe_dir_used(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """onefile Nuitka: каталог exe берётся из sys.argv[0], не из временного каталога."""
+        monkeypatch.setattr(runtime, "__compiled__", True, raising=False)
+        exe = tmp_path / "app" / "P_Switcher.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        monkeypatch.setattr(sys, "argv", [str(exe)])
+        monkeypatch.setattr(
+            sys, "executable", str(tmp_path / "unpacked" / "P_Switcher.dist" / "app.exe")
+        )
+        assert default_settings_path() == tmp_path / "app" / CONFIG_FILENAME
+
+    def test_nuitka_fallback_to_executable(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """argv[0] не путь к exe — откат к sys.executable (не падаем)."""
+        monkeypatch.setattr(runtime, "__compiled__", True, raising=False)
+        monkeypatch.setattr(sys, "argv", ["--not-an-exe"])
+        exe = tmp_path / "app" / "P_Switcher.exe"
+        monkeypatch.setattr(sys, "executable", str(exe))
+        assert default_settings_path() == tmp_path / "app" / CONFIG_FILENAME
+
+    def test_nuitka_branch_precedes_frozen(
+        self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """Если оба признака есть (нельзя, но для устойчивости) — Nuitka-ветка приоритетна."""
+        monkeypatch.setattr(runtime, "__compiled__", True, raising=False)
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        exe = tmp_path / "app" / "P_Switcher.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        monkeypatch.setattr(sys, "argv", [str(exe)])
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "other" / "python.exe"))
+        assert default_settings_path() == tmp_path / "app" / CONFIG_FILENAME
+
+
 class TestLegacyMigration:
     def test_old_settings_copied_to_config_json(
         self, clean_env, monkeypatch: pytest.MonkeyPatch, tmp_path
