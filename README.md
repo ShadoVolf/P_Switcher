@@ -101,12 +101,25 @@ ModuleNotFoundError.
 build_nuitka.cmd
 ```
 
-Скрипт сам ставит зависимости, берёт версию из `src/pswitcher/__init__.py`
-и собирает `dist\P_Switcher.exe`: `--onefile`, плагин PySide6, без консоли,
-словари через `--include-data-dir`, кеш распаковки в
-`%LOCALAPPDATA%` (`--onefile-tempdir-spec`). Первый запуск скрипта
+Скрипт сам ставит зависимости (`.[web]`: fastapi, uvicorn[standard],
+psutil), берёт версию из `src/pswitcher/__init__.py` и собирает
+`dist\P_Switcher.exe`: `--onefile`, плагин PySide6, без консоли,
+словари и статика веб-консоли через `--include-data-dir`, кеш
+распаковки в `%LOCALAPPDATA%` (`--onefile-tempdir-spec`). Для
+веб-консоли скрипт включает `psutil` и `websockets` целиком
+(`--include-package`): psutil импортируется лениво (монитор ресурсов),
+а без websockets uvicorn не поднимает WebSocket-маршрут `/ws` — живой
+журнал в собранном exe не работает. Перед компиляцией скрипт проверяет,
+что все зависимости импортируются тем же интерпретатором, которым
+собирает (аналог проверки в `P_Switcher.spec`). Первый запуск скрипта
 скачивает зависимости Nuitka — ответьте «y» или положитесь на флаг
 `--assume-yes-for-downloads`.
+
+Портативные настройки работают и в Nuitka-сборке: Nuitka не ставит
+`sys.frozen`, поэтому `program_dir` распознаёт compiled-режим по
+атрибуту `__compiled__` и берёт каталог exe из `sys.argv[0]` —
+`config.json` появляется рядом с `P_Switcher.exe`, а не во временном
+каталоге распаковки.
 
 ## Структура
 
