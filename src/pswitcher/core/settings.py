@@ -170,6 +170,29 @@ class TranslateSettings:
 
 
 @dataclasses.dataclass
+class WebConsoleSettings:
+    """Настройки веб-консоли (FastAPI + uvicorn в потоке приложения).
+
+    По образцу веб-консоли RocketBot: статус, автозамена, раскладка,
+    AI-профиль, исключения, настройки config.json, журнал, WebSocket.
+    Безопасность: по умолчанию доступ только с этого ПК (host
+    127.0.0.1) и без токена; для доступа из сети задайте host 0.0.0.0
+    и токен (заголовок X-PSW-Token).
+    """
+
+    #: консоль включена галочкой (по умолчанию выключена — приватность):
+    #: при старте приложения поднимается HTTP-сервер в потоке-демоне
+    enabled: bool = False
+    #: адрес привязки: 127.0.0.1 — только с этого ПК; 0.0.0.0 — из сети
+    host: str = "127.0.0.1"
+    #: порт веб-консоли
+    port: int = 8765
+    #: токен доступа (X-PSW-Token или ?token= для WebSocket); пусто —
+    #: без авторизации (допустимо только при host 127.0.0.1)
+    token: str = ""
+
+
+@dataclasses.dataclass
 class Settings:
     """Настройки P_Switcher (разделы добавляются по этапам плана)."""
 
@@ -188,6 +211,10 @@ class Settings:
     translate: TranslateSettings = dataclasses.field(default_factory=TranslateSettings)
     #: сетевая политика (только внутренняя сеть)
     network: NetworkSettings = dataclasses.field(default_factory=NetworkSettings)
+    #: веб-консоль (управление из браузера, по образцу RocketBot)
+    web_console: WebConsoleSettings = dataclasses.field(
+        default_factory=WebConsoleSettings
+    )
     #: каталог с пользовательскими частотными словарями (en.txt / ru.txt)
     dict_dir: str = ""
     #: шаблоны текста ({date}/{time}/{datetime}), хоткей у каждого
@@ -206,6 +233,7 @@ class Settings:
             "ai": dataclasses.asdict(self.ai),
             "translate": dataclasses.asdict(self.translate),
             "network": dataclasses.asdict(self.network),
+            "web_console": dataclasses.asdict(self.web_console),
             "dict_dir": self.dict_dir,
             "templates": [dataclasses.asdict(t) for t in self.templates],
             "autostart": self.autostart,
@@ -262,6 +290,27 @@ class Settings:
                     if isinstance(local_only, bool):
                         net.local_network_only = local_only
                     settings.network = net
+            elif field.name == "web_console":
+                # секция — словарь; не-словарь игнорируется (WebConsoleSettings)
+                if isinstance(value, dict):
+                    wc = WebConsoleSettings()
+                    enabled = value.get("enabled")
+                    if isinstance(enabled, bool):
+                        wc.enabled = enabled
+                    host = value.get("host")
+                    if isinstance(host, str) and host.strip():
+                        wc.host = host.strip()
+                    port = value.get("port")
+                    if (
+                        isinstance(port, int)
+                        and not isinstance(port, bool)
+                        and 1 <= port <= 65535
+                    ):
+                        wc.port = port
+                    token = value.get("token")
+                    if isinstance(token, str):
+                        wc.token = token.strip()
+                    settings.web_console = wc
             elif field.name == "ai" and isinstance(value, dict):
                 ai = AISettings()
                 active = value.get("active_profile")

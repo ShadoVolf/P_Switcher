@@ -121,3 +121,47 @@ class TestRemoteSessionSetting:
     def test_invalid_ignored(self) -> None:
         restored = Settings.from_dict({"translate": {"right_click_remote_off": "да"}})
         assert restored.translate.right_click_remote_off is True
+
+
+class TestWebConsoleSettings:
+    """Настройки веб-консоли (roundtrip, валидация, дефолты)."""
+
+    def test_defaults(self) -> None:
+        s = Settings()
+        assert s.web_console.enabled is False
+        assert s.web_console.host == "127.0.0.1"
+        assert s.web_console.port == 8765
+        assert s.web_console.token == ""
+
+    def test_roundtrip(self) -> None:
+        s = Settings()
+        s.web_console.enabled = True
+        s.web_console.host = "0.0.0.0"
+        s.web_console.port = 9000
+        s.web_console.token = "s3cret"
+        restored = Settings.from_dict(s.to_dict())
+        assert restored.web_console == s.web_console
+
+    def test_invalid_values_ignored(self) -> None:
+        restored = Settings.from_dict(
+            {
+                "web_console": {
+                    "enabled": "да",
+                    "host": 42,
+                    "port": 70000,
+                    "token": 123,
+                }
+            }
+        )
+        wc = restored.web_console
+        assert wc.enabled is False
+        assert wc.host == "127.0.0.1"
+        assert wc.port == 8765
+        assert wc.token == ""
+
+    def test_host_and_token_stripped(self) -> None:
+        restored = Settings.from_dict(
+            {"web_console": {"host": " 0.0.0.0 ", "token": " s3cret "}}
+        )
+        assert restored.web_console.host == "0.0.0.0"
+        assert restored.web_console.token == "s3cret"
