@@ -500,8 +500,20 @@ class Runtime:
         self._last_word_spaced = False
 
     def _save_settings(self) -> None:
-        if self.settings_path is not None:
+        """Сохранить настройки на диск; сбой записи — предупреждение, не падение.
+
+        Вызывается и из потока LL-хука (переключение хоткеем): исключение
+        отсюда попадало в обработчик хука и логировалось как сбой ввода;
+        занятый/недоступный файл — не повод ронять переключение.
+        """
+        if self.settings_path is None:
+            return
+        try:
             self.settings.save(self.settings_path)
+        except OSError as exc:
+            logger.warning(
+                "не удалось сохранить настройки %s: %s", self.settings_path, exc
+            )
 
     def add_word_to_exclusions(self, word: str) -> None:
         """Добавить слово в исключения (вызывается из меню трея).
@@ -843,10 +855,17 @@ class Runtime:
             logger.warning("неизвестное действие хоткея: %s", action)
 
     def toggle_autoreplace(self) -> None:
-        """Вкл/выкл автопереключения."""
+        """Вкл/выкл автопереключения.
+
+        Состояние сохраняется в config.json: переключение из трея,
+        хоткеем Ctrl+Alt+Insert или веб-консолью переживает перезапуск —
+        раньше «включилась автозамена по пробелу при отключенной
+        галочке» после рестарта (#43).
+        """
         self.settings.autoreplace_enabled = not self.settings.autoreplace_enabled
         if self._autoreplace is not None:
             self._autoreplace.enabled = self.settings.autoreplace_enabled
+        self._save_settings()
         state = "включено" if self.settings.autoreplace_enabled else "выключено"
         logger.info("автопереключение %s", state)
         if self._ports.on_state_changed is not None:

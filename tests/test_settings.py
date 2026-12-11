@@ -104,6 +104,46 @@ class TestPersistence:
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data["hotkeys"]["convert_selection"] == "Shift+Pause"
 
+    def test_concurrent_saves_do_not_collide_on_tmp(self, tmp_path) -> None:
+        """Сохранения из разных потоков не сталкиваются на одном *.tmp (#43).
+
+        Раньше временный файл был один (config.json.tmp): сохранение из
+        потока хука (переключение хоткеем) и из потока веб-консоли
+        (PUT /api/settings) писали его одновременно — файл портился,
+        при следующем старте настройки откатывались к дефолтным.
+        """
+        import threading
+
+        path = tmp_path / "settings.json"
+        a = Settings()
+        a.autoreplace_enabled = False
+        b = Settings()
+        b.excluded_words = ["слово"]
+        errors: list[Exception] = []
+
+        def run(settings: Settings) -> None:
+            for _ in range(30):
+                try:
+                    settings.save(path)
+                except Exception as exc:  # pragma: no cover — сигнал сбоя
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=run, args=(a,)), threading.Thread(target=run, args=(b,))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not errors
+        # файл валиден после параллельных записей: либо a, либо b целиком
+        loaded = Settings.load(path)
+        assert loaded in (a, b)
+
+    def test_no_tmp_files_left_after_save(self, tmp_path) -> None:
+        path = tmp_path / "settings.json"
+        Settings().save(path)
+        leftovers = list(tmp_path.glob("*.tmp"))
+        assert leftovers == []
+
 
 class TestRemoteSessionSetting:
     """Галочка «выключать меню ПКМ в удалённых сессиях» (#39)."""

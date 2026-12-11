@@ -213,6 +213,37 @@ class TestHotkeyActions:
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data["ai"]["autoreplace_llm"] is True
 
+    def test_toggle_autoreplace_saves_config(self, tmp_path) -> None:
+        """Переключение автозамены доходит до config.json (#43).
+
+        Раньше переключение из трея/хоткеем меняло только память: после
+        перезапуска автозамена «включалась сама» при отключенной галочке.
+        """
+        runtime, _fake = make_runtime()
+        path = tmp_path / "config.json"
+        runtime.settings.save(path)
+        runtime.settings_path = path
+        runtime.toggle_autoreplace()
+        assert not runtime.settings.autoreplace_enabled
+        # перезапуск: загрузка с диска — состояние переживает рестарт
+        loaded = Settings.load(path)
+        assert loaded.autoreplace_enabled is False
+        runtime.toggle_autoreplace()
+        assert Settings.load(path).autoreplace_enabled is True
+
+    def test_save_failure_is_not_fatal(self, tmp_path) -> None:
+        """Недоступный файл настроек не роняет переключение (#43).
+
+        settings_path указывает в «файл вместо каталога»: запись
+        невозможна, переключение в памяти всё равно выполняется.
+        """
+        runtime, _fake = make_runtime()
+        locked = tmp_path / "locked"
+        locked.write_text("", encoding="utf-8")  # файл, а не каталог
+        runtime.settings_path = locked / "config.json"
+        runtime.toggle_autoreplace()  # OSError пойман: только предупреждение
+        assert not runtime.settings.autoreplace_enabled
+
 
 class TestAutoreplace:
     def test_space_triggers_convert(self) -> None:

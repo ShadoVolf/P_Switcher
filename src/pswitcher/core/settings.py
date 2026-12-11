@@ -11,6 +11,7 @@ import dataclasses
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -372,12 +373,16 @@ class Settings:
 
         Атомарная запись защищает config.json от повреждения при обрыве
         (portable-файл рядом с exe может лежать и на флешке): во время
-        замены старая версия всегда остаётся целой.
+        замены старая версия всегда остаётся целой. Временный файл —
+        с суффиксом потока: сохранения из разных потоков приложения
+        (переключение автозамены из потока хука и PUT /api/settings из
+        потока веб-консоли, #43) пишут в разные файлы и не сталкиваются
+        на одном *.tmp.
         """
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n"
-        tmp = p.with_name(p.name + ".tmp")
+        tmp = p.with_name(f"{p.name}.{threading.get_ident()}.tmp")
         tmp.write_text(payload, encoding="utf-8")
         os.replace(tmp, p)
 
