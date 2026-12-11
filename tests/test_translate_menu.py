@@ -121,6 +121,46 @@ class TestShouldTakeRightClick:
         assert runtime.should_take_right_click(ctrl_held=True) is True
 
 
+class TestRightClickClipboardGuard:
+    """ПКМ не перехватывается, пока буфер держит файлы (#37)."""
+
+    def _runtime(self) -> Runtime:
+        settings = Settings()
+        settings.translate.right_click = "right"
+        llm = FakeLLM("перевод")
+        runtime, _ = make_llm_runtime(llm, settings=settings)
+        return runtime
+
+    def test_foreign_clipboard_not_taken(self, monkeypatch) -> None:
+        """Скопированные файлы (CF_HDROP): клик идёт в нативное меню."""
+        from pswitcher.win import clipboard
+
+        monkeypatch.setattr(clipboard, "foreign_content_present", lambda: True)
+        runtime = self._runtime()
+        assert runtime.should_take_right_click(ctrl_held=False) is False
+
+    def test_restorable_clipboard_taken(self, monkeypatch) -> None:
+        from pswitcher.win import clipboard
+
+        monkeypatch.setattr(clipboard, "foreign_content_present", lambda: False)
+        runtime = self._runtime()
+        assert runtime.should_take_right_click(ctrl_held=False) is True
+
+    def test_broken_check_does_not_block(self, monkeypatch) -> None:
+        """Ошибка проверки буфера не блокирует перехват (fail-open):
+        проба выделения всё равно отступит сама (snapshot.restorable).
+        """
+
+        def boom() -> bool:
+            raise RuntimeError("нет буфера")
+
+        from pswitcher.win import clipboard
+
+        monkeypatch.setattr(clipboard, "foreign_content_present", boom)
+        runtime = self._runtime()
+        assert runtime.should_take_right_click(ctrl_held=False) is True
+
+
 class TestTranslateAsync:
     """Сетевые действия хоткеев уходят в run_async — поток хука свободен."""
 

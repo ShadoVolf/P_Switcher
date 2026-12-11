@@ -583,6 +583,13 @@ class Runtime:
         или Ctrl+ПКМ при зажатом Ctrl), AI-подключение настроено
         и разрешено сетевой политикой, автозамена-UI не занят модальным
         окном, активное окно не приложение-исключение.
+
+        Правый клик не перехватывается, пока буфер держит невосстановимое
+        содержимое — скопированные файлы (CF_HDROP): перехват запускал бы
+        пробу выделения (EmptyClipboard + Ctrl+C), уничтожающую файлы, и
+        переотправку клика синтетикой — копирование/вставка файлов в
+        Проводнике ломались (#37). Проверка — одно открытие буфера без
+        ретраев (микросекунды); занятый буфер читается как «не трогать».
         """
         if not self.settings.translate.enabled:
             return False
@@ -593,7 +600,22 @@ class Runtime:
             return False
         if self._ai_corrector is None or not self._ai_allowed():
             return False
-        return not (self._ui_busy or self._app_excluded())
+        if self._ui_busy or self._app_excluded():
+            return False
+        return not self._clipboard_foreign_content()
+
+    def _clipboard_foreign_content(self) -> bool:
+        """Буфер держит форматы вне текста/картинки (файлы и пр.)?
+
+        Не-Windows и любая ошибка — False: решение не блокируется, проба
+        выделения всё равно отступит сама (clipboard.snapshot/restorable).
+        """
+        try:
+            from pswitcher.win.clipboard import foreign_content_present
+
+            return foreign_content_present()
+        except Exception:
+            return False
 
     def copy_selection_text(self) -> str | None:
         """Прочитать выделение (Ctrl+C; буфер восстанавливается).
