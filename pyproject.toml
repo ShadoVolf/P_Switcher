@@ -19,7 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 web = [
     "fastapi>=0.110",
-    "uvicorn>=0.29",
+    "uvicorn[standard]>=0.29",  # [standard]: websockets для живого лога /ws, httptools
     "psutil>=5.9",
 ]
 dev = [
@@ -28,7 +28,7 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.10",
     "fastapi>=0.110",
-    "uvicorn>=0.29",
+    "uvicorn[standard]>=0.29",  # [standard]: websockets для живого лога /ws, httptools
     "psutil>=5.9",
 ]
 
