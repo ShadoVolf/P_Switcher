@@ -63,11 +63,38 @@ DATA_DIR = SRC / "pswitcher" / "core" / "data"
 datas = [(str(p), "pswitcher/core/data") for p in sorted(DATA_DIR.glob("*.txt"))]
 datas.append((str(DATA_DIR / "SOURCES.md"), "pswitcher/core/data"))
 
+# --- веб-консоль (#40): включается в сборку, если библиотеки установлены.
+# Приложение работает и без них (консоль отключается с записью в лог),
+# поэтому зависимость опциональна и в сборке: нет fastapi/uvicorn в
+# окружении сборки - exe собирается без веб-консоли.
+hiddenimports = ["httpx", "PySide6"]
+WEB_DIR = SRC / "pswitcher" / "webstatic"
+try:
+    import fastapi  # noqa: F401
+    import uvicorn  # noqa: F401
+
+    hiddenimports.extend(
+        [
+            "fastapi",
+            "uvicorn",
+            # динамические импорты uvicorn (протоколы, lifespan)
+            "uvicorn.protocols.http.auto",
+            "uvicorn.protocols.websockets.auto",
+            "uvicorn.lifespan.on",
+        ]
+    )
+    if WEB_DIR.is_dir():
+        for web_file in sorted(WEB_DIR.iterdir()):
+            datas.append((str(web_file), "pswitcher/webstatic"))
+    print("P_Switcher.spec: веб-консоль включена в сборку (fastapi/uvicorn)")
+except ImportError:
+    print("P_Switcher.spec: веб-консоль НЕ включена (нет fastapi/uvicorn)")
+
 a = Analysis(
     [str(ENTRY)],
     pathex=[str(SRC)],
     datas=datas,
-    hiddenimports=["httpx", "PySide6"],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

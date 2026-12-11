@@ -49,8 +49,13 @@ def _bootstrap_src_layout() -> None:
 # напрямую): сначала обеспечиваем путь, затем импортируем.
 _bootstrap_src_layout()
 
+from typing import TYPE_CHECKING  # noqa: E402
+
 from pswitcher import __version__  # noqa: E402
 from pswitcher.runtime import Runtime  # noqa: E402
+
+if TYPE_CHECKING:  # pragma: no cover — только для аннотаций
+    from pswitcher.webconsole import WebConsole
 
 logger = logging.getLogger(__name__)
 
@@ -97,16 +102,33 @@ def main() -> int:
     # страховка: хук снимается даже при аварийном завершении GUI-цикла
     atexit.register(runtime.stop)
 
+    # веб-консоль до GUI: сервер в потоке-демоне, GUI-таймер синхронизирует
+    # её с настройками (вкл/выкл, адрес, порт применяются на лету, #40)
+    web_console = _start_web_console(runtime)
+
     try:
-        return _run_gui(runtime)
+        return _run_gui(runtime, web_console)
     except ImportError as exc:
         logger.warning("GUI недоступен (%s), консольный режим", exc)
-        return _run_console(runtime)
+        return _run_console(runtime, web_console)
     finally:
+        if web_console is not None:
+            web_console.stop()
         runtime.stop()
 
 
-def _run_gui(runtime: Runtime) -> int:
+def _start_web_console(runtime: Runtime) -> WebConsole | None:
+    """Поднять веб-консоль по настройкам (None — выключена или нет библиотек)."""
+    if not runtime.settings.web_console.enabled:
+        return None
+    from pswitcher.webconsole import WebConsole
+
+    console = WebConsole(runtime)
+    console.start()
+    return console
+
+
+def _run_gui(runtime: Runtime, web_console: WebConsole | None = None) -> int:
     """Трей + окна PySide6; блокируется до выхода из меню трея."""
     from PySide6.QtCore import QObject, QTimer, Signal
     from PySide6.QtWidgets import QApplication
@@ -282,20 +304,33 @@ def _run_gui(runtime: Runtime) -> int:
     poll.timeout.connect(clipboard_history.record_current)
     poll.start()
 
+    # веб-консоль: сверка с настройками раз в 3 с (вкл/выкл, адрес, порт)
+    web_timer = QTimer()
+    web_timer.setInterval(3000)
+    if web_console is not None:
+        web_timer.timeout.connect(lambda: web_console.sync(runtime.settings))
+        web_timer.start()
+
     code = app.exec()
     poll.stop()
     mouse_timer.stop()
+    web_timer.stop()
+    if web_console is not None:
+        web_console.stop()
     if mouse_hook is not None:
         mouse_hook.stop()
     runtime.stop()
     return code
 
 
-def _run_console(runtime: Runtime) -> int:
+def _run_console(runtime: Runtime, web_console: WebConsole | None = None) -> int:
     """Режим без GUI: только горячие клавиши, выход по Ctrl+C."""
     logger.info("горячие клавиши активны; Ctrl+C в консоли — выход")
     try:
         while runtime.is_running:
+            if web_console is not None:
+                # дешёвая сверка: перезапуск только при смене привязки
+                web_console.sync(runtime.settings)
             time.sleep(0.2)
     except KeyboardInterrupt:
         logger.info("остановка по Ctrl+C")

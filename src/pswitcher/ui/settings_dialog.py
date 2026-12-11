@@ -49,6 +49,7 @@ from pswitcher.core.settings import (
     Settings,
     SpellcheckSettings,
     TranslateSettings,
+    WebConsoleSettings,
 )
 from pswitcher.core.templates import TemplateEntry
 from pswitcher.runtime import Runtime
@@ -180,6 +181,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_spellcheck_tab(), "Онлайн-проверка")
         tabs.addTab(self._build_translate_tab(), "Перевод")
         tabs.addTab(self._build_network_tab(), "Сеть")
+        tabs.addTab(self._build_web_tab(), "Веб-консоль")
         tabs.addTab(self._build_ai_tab(), "AI-подключения")
         tabs.addTab(self._build_exclusions_tab(), "Исключения")
         tabs.addTab(self._build_templates_tab(), "Шаблоны")
@@ -369,6 +371,49 @@ class SettingsDialog(QDialog):
             connections_btn = QPushButton("Проверить подключения...")
             connections_btn.clicked.connect(self._open_connections)
             group_layout.addWidget(connections_btn)
+        layout.addWidget(group)
+        layout.addStretch(1)
+        return tab
+
+    def _build_web_tab(self) -> QWidget:
+        """Вкладка веб-консоли: вкл/выкл, адрес, порт, токен (#40)."""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        group = QGroupBox("Управление из браузера")
+        group_layout = QVBoxLayout(group)
+        self._web_enabled_check = QCheckBox("Включить веб-консоль")
+        self._web_enabled_check.setChecked(self._settings.web_console.enabled)
+        self._web_enabled_check.setToolTip(
+            "HTTP-сервер в потоке приложения: состояние, автозамена, "
+            "раскладка, AI-профиль, исключения, config.json и журнал"
+        )
+        group_layout.addWidget(self._web_enabled_check)
+        addr_row = QHBoxLayout()
+        addr_row.addWidget(QLabel("Адрес:"))
+        self._web_host_edit = QLineEdit(self._settings.web_console.host)
+        addr_row.addWidget(self._web_host_edit)
+        addr_row.addWidget(QLabel("Порт:"))
+        self._web_port_spin = QSpinBox()
+        self._web_port_spin.setRange(1, 65535)
+        self._web_port_spin.setValue(self._settings.web_console.port)
+        addr_row.addWidget(self._web_port_spin)
+        group_layout.addLayout(addr_row)
+        token_row = QHBoxLayout()
+        token_row.addWidget(QLabel("Токен:"))
+        self._web_token_edit = QLineEdit(self._settings.web_console.token)
+        self._web_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._web_token_edit.setPlaceholderText("пусто - без авторизации")
+        token_row.addWidget(self._web_token_edit)
+        group_layout.addLayout(token_row)
+        note = QLabel(
+            "По умолчанию доступ только с этого ПК (127.0.0.1). Для доступа "
+            "из сети укажите адрес 0.0.0.0 и задайте токен: запросы к /api/* "
+            "требуют заголовка X-PSW-Token. Изменения применяются на лету: "
+            "сервер перезапускается при смене адреса или порта. Ключи AI в "
+            "консоли скрыты маской **** и не перезаписываются ею."
+        )
+        note.setWordWrap(True)
+        group_layout.addWidget(note)
         layout.addWidget(group)
         layout.addStretch(1)
         return tab
@@ -811,6 +856,12 @@ class SettingsDialog(QDialog):
         network = NetworkSettings(
             local_network_only=self._local_only_check.isChecked()
         )
+        web_console = WebConsoleSettings(
+            enabled=self._web_enabled_check.isChecked(),
+            host=self._web_host_edit.text().strip() or "127.0.0.1",
+            port=self._web_port_spin.value(),
+            token=self._web_token_edit.text().strip(),
+        )
         self._stash_current_profile()
         ai = AISettings(
             profiles=[_clone_profile(p) for p in self._profiles],
@@ -853,6 +904,7 @@ class SettingsDialog(QDialog):
         new.spellcheck = sc
         new.translate = translate
         new.network = network
+        new.web_console = web_console
         new.ai = ai
         new.templates = templates
         new.excluded_apps = self._apps_editor.items()
