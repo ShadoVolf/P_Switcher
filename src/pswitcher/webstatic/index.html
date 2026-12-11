@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P_Switcher - веб-консоль</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>P_Switcher <span class="muted">/ веб-консоль</span></h1>
+  <div class="head-right">
+    <span id="version" class="muted"></span>
+    <span id="conn" class="badge badge-off">соединение...</span>
+  </div>
+</header>
+
+<main>
+  <section class="card" id="auth-card" hidden>
+    <h2>Доступ</h2>
+    <p class="muted">Консоль защищена токеном (настройка token в config.json).</p>
+    <div class="row">
+      <input id="token" type="password" placeholder="токен доступа" autocomplete="off">
+      <button id="btn-login" class="primary">Войти</button>
+    </div>
+    <p id="auth-error" class="error" hidden></p>
+  </section>
+
+  <section class="card">
+    <h2>Состояние</h2>
+    <div class="grid">
+      <div class="cell">
+        <span class="label">Автозамена</span>
+        <label class="switch">
+          <input type="checkbox" id="autoreplace">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="cell"><span class="label">Раскладка</span><b id="layout">-</b></div>
+      <div class="cell"><span class="label">Хук клавиатуры</span><b id="hook">-</b></div>
+      <div class="cell"><span class="label">Меню ПКМ</span><b id="rmb">-</b></div>
+      <div class="cell"><span class="label">Сеть</span><b id="net">-</b></div>
+      <div class="cell">
+        <span class="label">AI-профиль</span>
+        <select id="ai-profile"></select>
+      </div>
+    </div>
+    <div class="row">
+      <button id="btn-layout" class="primary">Сменить раскладку (EN &lt;-&gt; RU)</button>
+    </div>
+    <p class="muted">Переключение раскладки и AI-профиль работают так же, как хоткеи и меню трея.</p>
+  </section>
+
+  <section class="card">
+    <h2>Слово в исключения</h2>
+    <div class="row">
+      <input id="word" placeholder="слово" autocomplete="off">
+      <button id="btn-exclude">Добавить</button>
+    </div>
+    <p id="word-note" class="muted">Слово перестанет переключаться: детектор будет его игнорировать.</p>
+    <p id="word-error" class="error" hidden></p>
+  </section>
+
+  <section class="card">
+    <h2>Настройки (config.json)</h2>
+    <p class="muted">Ключи API скрыты маской **** и не перезаписываются ею при сохранении.
+       Настройки применяются без перезапуска приложения.</p>
+    <textarea id="settings" rows="16" spellcheck="false"></textarea>
+    <div class="row">
+      <button id="btn-save" class="primary">Сохранить</button>
+      <button id="btn-reload">Перечитать</button>
+    </div>
+    <p id="save-error" class="error" hidden></p>
+  </section>
+
+  <section class="card">
+    <h2>Журнал</h2>
+    <div class="row">
+      <button id="btn-clear">Очистить вид</button>
+      <span id="log-count" class="muted"></span>
+    </div>
+    <div id="logs" class="logs" aria-live="polite"></div>
+  </section>
+</main>
+
+<footer class="muted">Управление P_Switcher из браузера. Доступ по умолчанию - только с этого ПК.</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

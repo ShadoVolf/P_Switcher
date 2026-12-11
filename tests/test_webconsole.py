@@ -235,3 +235,27 @@ class TestWebSocket:
             assert first["type"] == "status"
             second = ws.receive_json()  # пингер шлёт статус каждые 2 с
             assert second["type"] == "status"
+
+
+class TestStatic:
+    """Статика webstatic монтируется на / (html=True)."""
+
+    def test_index_served(self) -> None:
+        client, _runtime, _fake = make_client()
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "P_Switcher" in response.text
+        # только обычная раскладка в видимом тексте: без типографских знаков
+        assert "\u2026" not in response.text  # многоточие
+        assert "\u2192" not in response.text  # стрелка вправо
+
+    def test_assets_served(self) -> None:
+        client, _runtime, _fake = make_client()
+        assert client.get("/style.css").status_code == 200
+        assert client.get("/app.js").status_code == 200
+
+    def test_api_routes_before_static(self) -> None:
+        """Маршруты /api/* не перекрываются статикой."""
+        client, _runtime, _fake = make_client()
+        assert client.get("/api/status").status_code == 200
+        assert client.get("/api/unknown").status_code == 404
