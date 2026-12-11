@@ -25,7 +25,9 @@ echo Интерпретатор сборки:
 python -c "import sys; print(' ', sys.executable); print('  Python', sys.version.split()[0])"
 
 rem pyinstaller>=6.10: свежие хуки PySide6 (старый 6.1.0 не знает Qt 6.12)
-python -m pip install -e . "pyinstaller>=6.10"
+rem extra "web" ставит fastapi/uvicorn: P_Switcher.spec включает
+rem веб-консоль в сборку, если библиотеки присутствуют (#40)
+python -m pip install -e .[web] "pyinstaller>=6.10"
 if errorlevel 1 (
     echo Ошибка установки зависимостей.
     exit /b 1
