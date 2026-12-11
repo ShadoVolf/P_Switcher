@@ -147,7 +147,14 @@ const TABS = [
     ],
   },
   { id: "templates", title: "Шаблоны", templates: true },
-  { id: "dicts", title: "Словари", dictTab: true },
+  {
+    id: "dicts",
+    title: "Словари",
+    dictTab: true,
+    fields: [
+      { path: ["dict_dir"], type: "str", label: "Каталог пользовательских словарей (en.txt / ru.txt, пусто - рядом с config.json)" },
+    ],
+  },
   { id: "logs", title: "Журнал", static: true },
 ];
 
@@ -231,6 +238,24 @@ function now() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+}
+
+function syncSettingValue(path, value) {
+  /* Быстрое действие изменило настройку на сервере: держим форму вкладки
+     в синхроне, иначе «Сохранить» вернёт устаревшее значение. */
+  if (settings) {
+    setPath(settings, path, value);
+  }
+  const el = document.querySelector('[data-path="' + path.join(".") + '"]');
+  if (el) {
+    if (el.type === "checkbox") {
+      el.checked = !!value;
+    } else if (el.dataset.type === "lines") {
+      el.value = Array.isArray(value) ? value.join("\n") : "";
+    } else {
+      el.value = value == null ? "" : String(value);
+    }
+  }
 }
 
 /* --- построение вкладок --- */
@@ -954,6 +979,7 @@ async function toggleAutoreplace() {
       body: JSON.stringify({ enabled }),
     });
     box.checked = data.autoreplace;
+    syncSettingValue(["autoreplace_enabled"], data.autoreplace);
   } catch (e) {
     if (e.message !== "401") {
       appendLog({ time: now(), level: "ERROR", message: e.message });
@@ -981,11 +1007,13 @@ async function activateProfile() {
     return;
   }
   try {
-    await api("/api/ai/profile", {
+    const data = await api("/api/ai/profile", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
     });
+    activeProfileName = name;
+    syncSettingValue(["ai", "active_profile"], name);
   } catch (e) {
     if (e.message !== "401") {
       appendLog({ time: now(), level: "ERROR", message: e.message });
@@ -1001,12 +1029,13 @@ async function excludeWord() {
     return;
   }
   try {
-    await api("/api/word/exclude", {
+    const data = await api("/api/word/exclude", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ word }),
     });
     $("word").value = "";
+    syncSettingValue(["excluded_words"], data.excluded_words);
     note.hidden = false;
     note.className = "muted";
     note.textContent = "Слово \"" + word + "\" добавлено в исключения.";
@@ -1032,6 +1061,17 @@ async function loadSettings() {
   initTemplates();
 }
 
+async function loadLogHistory() {
+  try {
+    const data = await api("/api/logs?limit=200");
+    for (const record of data.logs || []) {
+      appendLog(record);
+    }
+  } catch (e) {
+    /* журнал появится при следующих записях */
+  }
+}
+
 async function tryLogin() {
   setToken($("token").value.trim());
   try {
@@ -1041,6 +1081,7 @@ async function tryLogin() {
     $("tabs").hidden = false;
     $("pages").hidden = false;
     startWs();
+    loadLogHistory();
     pollDictStatus();
   } catch (e) {
     showAuth(true, "Неверный токен.");
@@ -1170,6 +1211,7 @@ async function init() {
     $("tabs").hidden = false;
     $("pages").hidden = false;
     startWs();
+    loadLogHistory();
     pollDictStatus();
   } catch (e) {
     if (e.message === "401") {
