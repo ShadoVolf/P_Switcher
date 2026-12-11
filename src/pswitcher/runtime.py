@@ -291,8 +291,11 @@ class Runtime:
         #: UI занят (открыто окно подтверждения) — автозамена и хоткеи подавлены
         self._ui_busy = False
         self._rebuild_core()
-        #: последнее слово (VK) и признак «завершено пробелом»
+        #: последнее слово (VK), регистр каждой буквы (Shift/Caps) и
+        #: признак «завершено пробелом» — регистр нужен Pause/AI/автозамене,
+        #: чтобы замена не печаталась строчными (#42)
         self._last_word_vks: list[int] | None = None
+        self._last_word_uppers: list[bool] | None = None
         self._last_word_spaced: bool = False
         #: счётчик живых НАЖАТИЙ клавиатуры: AI-автозамена проверяет,
         #: не продолжил ли пользователь печатать во время запроса к LLM.
@@ -490,6 +493,12 @@ class Runtime:
         """Последнее набранное слово (для меню трея и fallback AI)."""
         return self._last_word()
 
+    def _reset_last_word(self) -> None:
+        """Сбросить «последнее слово»: VK, регистр и признак пробела вместе."""
+        self._last_word_vks = None
+        self._last_word_uppers = None
+        self._last_word_spaced = False
+
     def _save_settings(self) -> None:
         if self.settings_path is not None:
             self.settings.save(self.settings_path)
@@ -534,9 +543,14 @@ class Runtime:
         *,
         injected: bool = False,
         word_vks: list[int] | None = None,
+        word_uppers: list[bool] | None = None,
         focus_ctx: FocusContext = None,
     ) -> bool:
         """Обработать событие клавиатуры (вызывается из колбэка хука).
+
+        word_uppers — посимвольный регистр слова (Shift/Caps, длина =
+        len(word_vks)): автозамена и Pause восстанавливают регистр
+        набранного слова на замене, а не печатают всё строчными (#42).
 
         Возврат True — событие проглотить: пробел, запустивший автозамену,
         не доходит до приложения, завершающий пробел печатается вместе
@@ -553,14 +567,14 @@ class Runtime:
         if kind == "down":
             self._input_seq += 1
             if self._focus.note(focus_ctx):
-                self._last_word_vks = None
-                self._last_word_spaced = False
+                self._reset_last_word()
         # в приложениях-исключениях никаких вмешательств:
         # события идут в матчер (состояние не ломаем), но действия подавляем
         app_excluded = self._app_excluded()
         # слово завершилось: запомнить ДО хоткеев — Pause несёт свежее слово
         if kind == "down" and word_vks:
             self._last_word_vks = list(word_vks)
+            self._last_word_uppers = list(word_uppers) if word_uppers else None
             self._last_word_spaced = vk == VK_SPACE
 
         swallow = False
@@ -572,7 +586,7 @@ class Runtime:
             and vk == VK_SPACE
             and word_vks
         ):
-            swallow = self._autoreplace_word(word_vks)
+            swallow = self._autoreplace_word(word_vks, word_uppers)
         # AI-автозамена по пробелу (галочка «AI-автозамена слова»): работает
         # когда локальная автозамена не сработала и слово неизвестно словарю;
         # пробел не проглатывается — LLM стирает слово вместе с ним в фоне
@@ -585,7 +599,7 @@ class Runtime:
             and word_vks
             and self.settings.ai.autoreplace_llm
         ):
-            self._maybe_ai_autoreplace(word_vks)
+            self._maybe_ai_autoreplace(word_vks, word_uppers)
 
         action = self._matcher.on_key(kind, vk)
         if action and not app_excluded and not self._ui_busy:
@@ -685,7 +699,7 @@ class Runtime:
         except RuntimeError:
             return None
 
-    def _autoreplace_word(self, word_vks: list[int]) -> bool:
+    def _autoreplace_word(self, word_vks: list[int], uppers: list[bool] | None) -> bool:
         """Заменить слово по пробелу-инициатору; True — пробел проглотить.
 
         Решение принимается здесь, в потоке LL-хука (словари,
@@ -699,12 +713,15 @@ class Runtime:
         стираем ровно слово, печатаем замену с завершающим пробелом.
         Гонка «исходный пробел vs инжектированные Backspace» исчезает —
         пробел приходит только от нас, ровно один.
+
+        uppers — регистр каждой буквы слова (Shift/Caps из хука): без
+        него замена печаталась строчными буквами, стирая заглавные (#42).
         """
         assert self._autoreplace is not None
         lang = self._current_layout()
         if lang is None:
             return False
-        result = self._autoreplace.evaluate(word_vks, lang)
+        result = self._autoreplace.evaluate(word_vks, lang, uppers=uppers)
         if result.action == "none" or result.replacement is None:
             return False
         # стереть только слово (пробел-инициатор проглочен),
@@ -719,8 +736,7 @@ class Runtime:
         # в редакторе после замены не то, что было в буфере: последующее
         # Pause/Ctrl+Pause обязаны видеть реальное содержимое, иначе
         # стирали неверное число символов по устаревшему слову
-        self._last_word_vks = None
-        self._last_word_spaced = False
+        self._reset_last_word()
         self._run_async(
             lambda: self._execute_autoreplace(typed_len, text, target, focus)
         )
@@ -844,7 +860,7 @@ class Runtime:
         lang = self._current_layout()
         if lang is None:
             return
-        word = vks_to_word(self._last_word_vks, lang)
+        word = vks_to_word(self._last_word_vks, lang, uppers=self._last_word_uppers)
         if not word:
             return
         converted = apply_case_from_source(word, layout_convert_auto(word))
@@ -861,7 +877,7 @@ class Runtime:
             )
         else:
             self._ports.replace_word(len(word), converted, expected_focus=focus)
-        self._last_word_vks = None
+        self._reset_last_word()
 
     def convert_selection(self) -> None:
         """Shift+Pause: конвертировать выделение (повтор — вернуть обратно).
@@ -910,7 +926,7 @@ class Runtime:
         lang = self._current_layout()
         if lang is None:
             return
-        typed = vks_to_word(self._last_word_vks, lang)
+        typed = vks_to_word(self._last_word_vks, lang, uppers=self._last_word_uppers)
         if not typed:
             return
         # фокус до сетевого запроса: клик во время ответа LLM (до 30 с)
@@ -928,10 +944,10 @@ class Runtime:
             )
         else:
             self._ports.replace_word(len(typed), fixed, expected_focus=focus)
-        self._last_word_vks = None
+        self._reset_last_word()
         logger.info("AI-исправление последнего слова выполнено")
 
-    def _maybe_ai_autoreplace(self, word_vks: list[int]) -> None:
+    def _maybe_ai_autoreplace(self, word_vks: list[int], uppers: list[bool] | None) -> None:
         """Автозамена слова через LLM по пробелу (галочка «AI-автозамена»).
 
         Слово неизвестно словарю текущего языка (возможна неверная
@@ -951,7 +967,7 @@ class Runtime:
         lang = self._current_layout()
         if lang is None:
             return
-        typed = vks_to_word(word_vks, lang)
+        typed = vks_to_word(word_vks, lang, uppers=uppers)
         if not typed or len(typed) < max(3, self.settings.min_word_len):
             return
         if self._detector.has_word(typed.lower(), lang):
@@ -1027,7 +1043,7 @@ class Runtime:
                             len(typed) + 1, fixed + " ", expected_focus=focus
                         )
                         if ok:
-                            self._last_word_vks = None
+                            self._reset_last_word()
                             # раскладка — только после успешной замены:
                             # смена до неё переворачивала ввод посреди
                             # слова и порождала «нераспознанные» слова (#36)
@@ -1079,7 +1095,10 @@ class Runtime:
         if len(fixed) > len(typed) * 3 + 8:
             logger.warning("AI-автозамена: ответ модели %s слишком длинный, пропущен", model)
             return None
-        return fixed
+        # регистр замены = регистр набранного слова: LLM отвечает в своём
+        # регистре, а пользователь набирал свой — заглавные не должны
+        # теряться и здесь (#42)
+        return apply_case_from_source(typed, fixed)
 
     def switch_layout(self) -> None:
         """Правый Ctrl: EN <-> RU."""
@@ -1357,7 +1376,7 @@ class Runtime:
         lang = self._current_layout()
         if lang is None:
             return None
-        word = vks_to_word(self._last_word_vks, lang)
+        word = vks_to_word(self._last_word_vks, lang, uppers=self._last_word_uppers)
         return word or None
 
     # --- запуск хука ---
@@ -1367,11 +1386,12 @@ class Runtime:
         if self._hook is not None and self._hook.is_running:
             return
         hook = KeyboardHook(
-            on_event=lambda event, word_vks, focus: self.handle_event(
+            on_event=lambda event, word, focus: self.handle_event(
                 event.kind,
                 event.vk,
                 injected=event.injected,
-                word_vks=word_vks,
+                word_vks=word.vks if word else None,
+                word_uppers=word.uppers if word else None,
                 focus_ctx=focus,
             )
         )

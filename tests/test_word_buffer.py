@@ -11,6 +11,7 @@ from pswitcher.win.keyboard_hook import (
     KeyboardHook,
     SpaceSwallowTracker,
     WordBuffer,
+    WordChunk,
 )
 
 
@@ -35,7 +36,7 @@ class TestWordBuffer:
         buf.push(0x41)
         buf.push(0x42)
         word = buf.on_breaker()
-        assert word == [0x41, 0x42]
+        assert word == WordChunk(vks=[0x41, 0x42], uppers=[False, False])
         assert buf.length == 0
 
     def test_modifiers_ignored(self) -> None:
@@ -64,7 +65,7 @@ class TestWordBuffer:
         buf.push(VK_SPACE)
         assert buf.vks == [0x41]
         word = buf.on_breaker()
-        assert word == [0x41]
+        assert word == WordChunk(vks=[0x41], uppers=[False])
 
 
 class TestFeedBuffer:
@@ -82,7 +83,7 @@ class TestFeedBuffer:
     def test_breaker_returns_word(self) -> None:
         hook = self._hook()
         hook._feed_buffer("down", 0x41)
-        assert hook._feed_buffer("down", VK_SPACE) == [0x41]
+        assert hook._feed_buffer("down", VK_SPACE) == WordChunk([0x41], [False])
         assert hook.buffer.length == 0
 
     def test_ctrl_letter_clears_buffer(self) -> None:
@@ -214,7 +215,7 @@ class TestFocusAwareBuffer:
         # клик в поле «Тема» — другой hwnd фокуса
         hook._feed_buffer("down", ord("C"), (77, 0, 0, 16))
         word = hook._feed_buffer("down", VK_SPACE, (77, 8, 0, 16))
-        assert word == [ord("C")]
+        assert word == WordChunk([ord("C")], [False])
 
     def test_breaker_right_after_click_returns_no_word(self) -> None:
         """Пробел сразу после клика не отдаёт слово «до клика»."""
@@ -231,7 +232,7 @@ class TestFocusAwareBuffer:
         # клик на 200px правее/другой строкой — прыжок каретки
         hook._feed_buffer("down", ord("C"), (11, 200, 40, 16))
         word = hook._feed_buffer("down", VK_SPACE, (11, 208, 40, 16))
-        assert word == [ord("C")]
+        assert word == WordChunk([ord("C")], [False])
 
     def test_typing_shift_does_not_clear_buffer(self) -> None:
         """Обычный набор (каретка ползёт на символ) буфер не трогает."""
@@ -239,7 +240,7 @@ class TestFocusAwareBuffer:
         for i, vk in enumerate([ord("A"), ord("B"), ord("C")]):
             hook._feed_buffer("down", vk, (11, i * 8, 0, 16))
         word = hook._feed_buffer("down", VK_SPACE, (11, 24, 0, 16))
-        assert word == [ord("A"), ord("B"), ord("C")]
+        assert word == WordChunk([ord("A"), ord("B"), ord("C")], [False, False, False])
 
     def test_backspace_shift_does_not_clear_buffer(self) -> None:
         """Backspace двигает каретку назад на символ — это не «прыжок»."""
@@ -249,7 +250,7 @@ class TestFocusAwareBuffer:
         hook._feed_buffer("down", VK_BACK, (11, 16, 0, 16))
         hook._feed_buffer("down", ord("C"), (11, 24, 0, 16))
         word = hook._feed_buffer("down", VK_SPACE, (11, 32, 0, 16))
-        assert word == [ord("A"), ord("C")]
+        assert word == WordChunk([ord("A"), ord("C")], [False, False])
 
     def test_unknown_focus_keeps_buffer(self) -> None:
         """Контекст недоступен (не Windows) — буфер живёт как раньше."""
@@ -258,7 +259,7 @@ class TestFocusAwareBuffer:
         hook._feed_buffer("down", ord("B"), None)
         hook._feed_buffer("down", ord("C"), (11, 16, 0, 16))
         word = hook._feed_buffer("down", VK_SPACE, (11, 24, 0, 16))
-        assert word == [ord("A"), ord("B"), ord("C")]
+        assert word == WordChunk([ord("A"), ord("B"), ord("C")], [False, False, False])
 
     def test_none_then_context_is_first_note(self) -> None:
         """После «неизвестно» первое успешное чтение — не смена фокуса."""
@@ -266,7 +267,7 @@ class TestFocusAwareBuffer:
         hook._feed_buffer("down", ord("A"), None)
         hook._feed_buffer("down", ord("B"), (11, 0, 0, 16))
         word = hook._feed_buffer("down", VK_SPACE, (11, 8, 0, 16))
-        assert word == [ord("A"), ord("B")]
+        assert word == WordChunk([ord("A"), ord("B")], [False, False])
 
     def test_line_change_without_enter_clears_buffer(self) -> None:
         """Клик на другую строку без Enter — буфер сброшен."""
@@ -274,4 +275,82 @@ class TestFocusAwareBuffer:
         hook._feed_buffer("down", ord("A"), (11, 0, 0, 16))
         hook._feed_buffer("down", ord("B"), (11, 8, 20, 16))
         word = hook._feed_buffer("down", VK_SPACE, (11, 16, 20, 16))
-        assert word == [ord("B")]
+        assert word == WordChunk([ord("B")], [False])
+
+
+class TestCaseAwareBuffer:
+    """Регистр каждой буквы (Shift/Caps) живёт в слове рядом с VK (#42).
+
+    Без него автозамена видела слово в нижнем регистре и печатала замену
+    строчными буквами: «Привет» -> «привет», «ПРИВЕТ» -> «привет».
+    """
+
+    def test_push_upper_flag_tracked(self) -> None:
+        buf = WordBuffer()
+        buf.push(0x41, upper=True)
+        buf.push(0x42)
+        chunk = buf.on_breaker()
+        assert chunk == WordChunk(vks=[0x41, 0x42], uppers=[True, False])
+
+    def test_backspace_pops_flag(self) -> None:
+        buf = WordBuffer()
+        buf.push(0x41, upper=True)
+        buf.push(0x42)
+        buf.push(VK_BACK)
+        assert buf.on_breaker() == WordChunk(vks=[0x41], uppers=[True])
+
+    def test_max_len_trims_flag(self) -> None:
+        buf = WordBuffer(max_len=2)
+        buf.push(0x41, upper=True)
+        buf.push(0x42)
+        buf.push(0x43)
+        assert buf.on_breaker() == WordChunk(vks=[0x42, 0x43], uppers=[False, False])
+
+    def test_uppers_property_copies(self) -> None:
+        buf = WordBuffer()
+        buf.push(0x41, upper=True)
+        uppers = buf.uppers
+        uppers.append(False)
+        assert buf.uppers == [True]
+
+    def test_feed_buffer_shift_marks_upper(self) -> None:
+        hook = self._hook()
+        hook._feed_buffer("down", VK_SHIFT)
+        hook._feed_buffer("down", 0x41)
+        hook._feed_buffer("up", VK_SHIFT)
+        hook._feed_buffer("down", 0x42)
+        assert hook._feed_buffer("down", VK_SPACE) == WordChunk(
+            vks=[0x41, 0x42], uppers=[True, False]
+        )
+
+    def test_feed_buffer_caps_marks_upper(self) -> None:
+        """CapsLock без Shift: буквы заглавные (тумблер подменён в тестах)."""
+        hook = KeyboardHook(caps_query=lambda: True)
+        hook._feed_buffer("down", 0x41)
+        hook._feed_buffer("down", 0x42)
+        assert hook._feed_buffer("down", VK_SPACE) == WordChunk(
+            vks=[0x41, 0x42], uppers=[True, True]
+        )
+
+    def test_feed_buffer_caps_with_shift_is_lower(self) -> None:
+        """Shift XOR Caps: при включённом Caps и зажатом Shift — строчные."""
+        hook = KeyboardHook(caps_query=lambda: True)
+        hook._feed_buffer("down", VK_SHIFT)
+        hook._feed_buffer("down", 0x41)
+        assert hook._feed_buffer("down", VK_SPACE) == WordChunk(
+            vks=[0x41], uppers=[False]
+        )
+
+    def test_feed_buffer_caps_released_mid_word(self) -> None:
+        """Caps выключили посреди слова: буквы после — строчные."""
+        state = {"caps": True}
+        hook = KeyboardHook(caps_query=lambda: state["caps"])
+        hook._feed_buffer("down", 0x41)
+        state["caps"] = False
+        hook._feed_buffer("down", 0x42)
+        assert hook._feed_buffer("down", VK_SPACE) == WordChunk(
+            vks=[0x41, 0x42], uppers=[True, False]
+        )
+
+    def _hook(self) -> KeyboardHook:
+        return KeyboardHook()

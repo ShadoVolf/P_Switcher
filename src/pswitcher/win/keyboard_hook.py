@@ -5,7 +5,8 @@ start() поднимает RuntimeError.
 
 Архитектура:
 - KeyboardHook крутит message loop в отдельном потоке;
-- WordBuffer накапливает физические VK/scan и отдаёт «слово» по разделителю;
+- WordBuffer накапливает физические VK/scan (и посимвольный признак
+  верхнего регистра: Shift/Caps) и отдаёт «слово» по разделителю;
 - активная раскладка читается через GetKeyboardLayout (foreground thread);
 - на каждом keydown читается контекст фокуса (win/focus): смена поля
   или прыжок каретки кликом мыши сбрасывает буфер — слово «до клика»
@@ -14,8 +15,10 @@ start() поднимает RuntimeError.
 Callback on_event возвращает True, когда событие нужно проглотить
 (не доставлять приложению) — так автозамена съедает пробел-инициатор,
 чтобы исключить гонку «исходный пробел vs инжектированные Backspace».
-Вместе со словом колбэк получает контекст фокуса (FocusContext):
-Runtime по нему сбрасывает «последнее слово» для Pause/AI (#38).
+Вместе со словом колбэк получает WordChunk (VK + регистр каждой буквы:
+без него автозамена печатала замену в нижнем регистре, стирая
+набранные заглавные) и контекст фокуса (FocusContext): Runtime по нему
+сбрасывает «последнее слово» для Pause/AI (#38).
 """
 
 from __future__ import annotations
@@ -79,6 +82,9 @@ VK_DOWN = 0x28
 VK_DELETE = 0x2E
 VK_LSHIFT = 0xA0
 VK_RSHIFT = 0xA1
+
+#: Shift-клавиши: буква при зажатом Shift — заглавная
+_SHIFT_KEYS: frozenset[int] = frozenset({VK_SHIFT, VK_LSHIFT, VK_RSHIFT})
 VK_LCONTROL = 0xA2
 VK_RCONTROL = 0xA3
 VK_LMENU = 0xA4
@@ -153,24 +159,47 @@ class KeyEvent:
     time_ms: int
 
 
+@dataclasses.dataclass(frozen=True)
+class WordChunk:
+    """Слово, отданное буфером по разделителю.
+
+    vks — физические VK слова; uppers — посимвольный признак верхнего
+    регистра (Shift и/или Caps на момент нажатия, длина = len(vks)).
+    Без uppers автозамена видела слово в нижнем регистре и печатала
+    замену строчными буквами: набранные заглавные стирались (#42).
+    """
+
+    vks: list[int]
+    uppers: list[bool]
+
+
 @dataclasses.dataclass
 class WordBuffer:
     """Буфер набранного слова по физическим VK.
 
-    Хранит последовательность VK printable-клавиш до разделителя.
-    Не знает про раскладку — символ получается снаружи через layout-карту.
+    Хранит последовательность VK printable-клавиш до разделителя и
+    параллельный признак верхнего регистра на каждый VK (Shift/Caps на
+    момент нажатия). Не знает про раскладку — символ получается
+    снаружи через layout-карту.
     """
 
     max_len: int = 64
     _vks: list[int] = dataclasses.field(default_factory=list, init=False)
+    _uppers: list[bool] = dataclasses.field(default_factory=list, init=False)
     _last_activity: float = dataclasses.field(default_factory=time.monotonic, init=False)
 
-    def push(self, vk: int) -> None:
-        """Добавить VK в буфер (Backspace стирает последний)."""
+    def push(self, vk: int, *, upper: bool = False) -> None:
+        """Добавить VK в буфер (Backspace стирает последний).
+
+        upper — был ли Shift/Caps на момент нажатия: регистр
+        запоминается вместе с VK, у заменяющего текста он один шанс
+        восстановиться (#42).
+        """
         self._last_activity = time.monotonic()
         if vk == VK_BACK:
             if self._vks:
                 self._vks.pop()
+                self._uppers.pop()
             return
         if vk in _MODIFIERS or vk in _WORD_BREAKERS:
             return
@@ -180,16 +209,19 @@ class WordBuffer:
             return
         if len(self._vks) >= self.max_len:
             self._vks.pop(0)
+            self._uppers.pop(0)
         self._vks.append(vk)
+        self._uppers.append(upper)
 
-    def on_breaker(self) -> list[int]:
-        """Разделитель: вернуть накопленные VK и очистить буфер."""
-        word = list(self._vks)
+    def on_breaker(self) -> WordChunk:
+        """Разделитель: вернуть накопленное слово (VK + регистр) и очистить буфер."""
+        word = WordChunk(vks=list(self._vks), uppers=list(self._uppers))
         self.clear()
         return word
 
     def clear(self) -> None:
         self._vks.clear()
+        self._uppers.clear()
         self._last_activity = time.monotonic()
 
     @property
@@ -197,11 +229,32 @@ class WordBuffer:
         return list(self._vks)
 
     @property
+    def uppers(self) -> list[bool]:
+        return list(self._uppers)
+
+    @property
     def length(self) -> int:
         return len(self._vks)
 
     def idle_seconds(self) -> float:
         return time.monotonic() - self._last_activity
+
+
+def _caps_lock_on() -> bool:
+    """Включён ли CapsLock (системный тумблер, глобальное состояние).
+
+    Верхний регистр буквы = Shift XOR Caps. В потоке LL-хука состояние
+    нажатий читается из своего _mods_down (клавиши-модификаторы идут
+    через хук и там же снимаются), а тумблер Caps отдельно: он
+    переключается без удержания, и его бит toggle — глобальный.
+    Не-Windows и любые сбои API — False: регистр просто не помечается.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.user32.GetKeyState(VK_CAPITAL) & 1)
+    except Exception:  # pragma: no cover — только без user32 (нестандартные сборки)
+        return False
 
 
 def _is_printable_vk(vk: int) -> bool:
@@ -288,8 +341,8 @@ class KeyboardHook:
 
     callback(event, word_vks | None, focus_ctx) -> bool:
       - на каждый down/up вызывается с event;
-      - если на down сработал разделитель слова, word_vks — список VK слова
-        (без самого разделителя);
+      - если на down сработал разделитель слова, word — WordChunk:
+        VK слова (без самого разделителя) и регистр каждой буквы;
       - focus_ctx — контекст фокуса на keydown (FocusContext, None на
         keyup и при недоступном WinAPI): смена поля/прыжок каретки
         сбрасывают буфер ДО разделителя (#38);
@@ -298,15 +351,18 @@ class KeyboardHook:
 
     def __init__(
         self,
-        on_event: Callable[[KeyEvent, list[int] | None, FocusContext], bool]
+        on_event: Callable[[KeyEvent, WordChunk | None, FocusContext], bool]
         | None = None,
         *,
         ignore_injected: bool = True,
         hung_timeout_ms: int = 50,
+        caps_query: Callable[[], bool] | None = None,
     ) -> None:
         self._on_event = on_event
         self._ignore_injected = ignore_injected
         self._hung_timeout_ms = hung_timeout_ms
+        #: источник состояния Caps (подменяется в тестах)
+        self._caps_query = caps_query if caps_query is not None else _caps_lock_on
         self._buffer = WordBuffer()
         #: сброс слова по смене фокуса/каретки (клики мышью между полями)
         self._focus = FocusChangeDetector()
@@ -507,14 +563,14 @@ class KeyboardHook:
             with contextlib.suppress(Exception):
                 focus_ctx = get_focus_context()
 
-        word_vks = self._feed_buffer(kind, event.vk, focus_ctx)
+        word = self._feed_buffer(kind, event.vk, focus_ctx)
 
         requested = False
         if self._on_event is not None:
             # не блокируем цепочку хуков дольше hung_timeout
             start = time.perf_counter()
             try:
-                requested = bool(self._on_event(event, word_vks, focus_ctx))
+                requested = bool(self._on_event(event, word, focus_ctx))
             finally:
                 elapsed_ms = (time.perf_counter() - start) * 1000
                 if elapsed_ms > self._hung_timeout_ms:
@@ -527,19 +583,20 @@ class KeyboardHook:
 
     def _feed_buffer(
         self, kind: EventKind, vk: int, focus_ctx: FocusContext = None
-    ) -> list[int] | None:
+    ) -> WordChunk | None:
         """Провести событие через буфер слова; вернуть слово по разделителю.
 
         Выделено из _handle: логика платформонезависима и покрыта тестами.
         Ctrl/Alt-сочетания (Ctrl+C, Ctrl+Alt+L) — команды: буфер сбрасывается,
-        символ в слово не попадает. Shift не мешает набору (заглавные).
+        символ в слово не попадает. Shift не мешает набору (заглавные), а
+        помечает букву верхним регистром в WordChunk (Shift XOR Caps, #42).
 
         focus_ctx — контекст фокуса на keydown: между нажатиями сменилось
         поле или каретка прыгнула кликом — буфер сбрасывается ДО события,
         иначе автозамена стирала бы в новом месте слово, набранное
         в старом (Outlook 2016: «Кому» -> «Тема» -> тело письма, #38).
         """
-        word_vks: list[int] | None = None
+        word: WordChunk | None = None
         if kind == "down":
             with self._lock:
                 if self._focus.note(focus_ctx):
@@ -547,12 +604,19 @@ class KeyboardHook:
                 if vk in _MODIFIERS:
                     self._mods_down.add(vk)
                 elif vk in _WORD_BREAKERS:
-                    word_vks = self._buffer.on_breaker() or None
+                    chunk = self._buffer.on_breaker()
+                    word = chunk if chunk.vks else None
                 elif self._mods_down & _CTRL_ALT_MODS:
                     self._buffer.clear()
                 else:
-                    self._buffer.push(vk)
+                    # регистр буквы: Shift XOR Caps на момент нажатия.
+                    # Shift берём из своего трекинга down/up модификаторов,
+                    # тумблер Caps — из системного состояния (в тестах
+                    # подменяется caps_query) — иначе автозамена видела
+                    # только строчные буквы и стирала заглавные (#42)
+                    upper = bool(self._mods_down & _SHIFT_KEYS) != self._caps_query()
+                    self._buffer.push(vk, upper=upper)
         else:
             with self._lock:
                 self._mods_down.discard(vk)
-        return word_vks
+        return word

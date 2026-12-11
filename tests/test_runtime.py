@@ -204,6 +204,48 @@ class TestAutoreplace:
         assert fake.switch_calls == ["ru"]
         assert swallow is True
 
+    def test_space_preserves_title_case(self) -> None:
+        """«Привет» (Shift на первой букве) заменяется на «Привет», не «привет».
+
+        Раньше uppers терялись по пути хук -> runtime: слово собиралось
+        строчными и замена печаталась строчными (#42).
+        """
+        runtime, fake = make_sync_runtime(settings=Settings())
+        uppers = [True, False, False, False, False, False]
+        runtime.handle_event(
+            "down", KEY_NAMES["space"], word_vks=GHBDTN_VKS, word_uppers=uppers
+        )
+        assert fake.replacements == [(6, "Привет ")]
+
+    def test_space_preserves_upper_case(self) -> None:
+        """«ПРИВЕТ» (Caps/Shift) заменяется на «ПРИВЕТ»."""
+        runtime, fake = make_sync_runtime(settings=Settings())
+        runtime.handle_event(
+            "down", KEY_NAMES["space"],
+            word_vks=GHBDTN_VKS, word_uppers=[True] * 6,
+        )
+        assert fake.replacements == [(6, "ПРИВЕТ ")]
+
+    def test_pause_preserves_case(self) -> None:
+        """Pause конвертирует слово с учётом регистра: «Привет» -> «Привет»."""
+        runtime, fake = make_sync_runtime(settings=manual_settings())
+        runtime.handle_event(
+            "down", KEY_NAMES["space"],
+            word_vks=GHBDTN_VKS, word_uppers=[True, False, False, False, False, False],
+        )
+        assert runtime.last_word() == "Ghbdtn"
+        runtime.handle_event("down", KEY_NAMES["pause"])
+        assert fake.replacements == [(7, "Привет ")]
+
+    def test_pause_preserves_upper_case(self) -> None:
+        runtime, fake = make_sync_runtime(settings=manual_settings())
+        runtime.handle_event(
+            "down", KEY_NAMES["space"],
+            word_vks=GHBDTN_VKS, word_uppers=[True] * 6,
+        )
+        runtime.handle_event("down", KEY_NAMES["pause"])
+        assert fake.replacements == [(7, "ПРИВЕТ ")]
+
     def test_real_word_not_replaced(self) -> None:
         runtime, fake = make_sync_runtime(settings=Settings())
         hello_vks = [ord(c) for c in "HELLO"]
