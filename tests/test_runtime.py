@@ -191,6 +191,28 @@ class TestHotkeyActions:
         assert runtime.settings.autoreplace_enabled
         assert fake.state_notifications == 2
 
+    def test_toggle_ai_autoreplace(self) -> None:
+        """Переключатель авто-проверки орфографии (#44): флаг, уведомление, сохранение."""
+        runtime, fake = make_runtime()
+        assert not runtime.settings.ai.autoreplace_llm  # по умолчанию выключена
+        runtime.toggle_ai_autoreplace()
+        assert runtime.settings.ai.autoreplace_llm
+        assert fake.state_notifications == 1
+        runtime.toggle_ai_autoreplace()
+        assert not runtime.settings.ai.autoreplace_llm
+        assert fake.state_notifications == 2
+
+    def test_toggle_ai_autoreplace_saves_config(self, tmp_path) -> None:
+        runtime, _fake = make_runtime()
+        path = tmp_path / "config.json"
+        runtime.settings.save(path)
+        runtime.settings_path = path
+        runtime.toggle_ai_autoreplace()
+        import json
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["ai"]["autoreplace_llm"] is True
+
 
 class TestAutoreplace:
     def test_space_triggers_convert(self) -> None:

@@ -164,6 +164,7 @@ def _status_payload(runtime: Runtime) -> dict[str, Any]:
     return {
         "version": __version__,
         "autoreplace": settings.autoreplace_enabled,
+        "ai_autoreplace": settings.ai.autoreplace_llm,
         "layout": runtime.current_layout(),
         "hook_running": runtime.is_running,
         "ai_profile": settings.ai.active_profile,

@@ -37,6 +37,7 @@ class TestStatus:
         data = client.get("/api/status").json()
         assert data["version"] == __version__
         assert data["autoreplace"] is True
+        assert data["ai_autoreplace"] is False
         assert data["layout"] == "en"
         assert data["hook_running"] is False
         assert data["ai_profile"] == runtime.settings.ai.active_profile
@@ -51,6 +52,12 @@ class TestStatus:
         client, runtime, _fake = make_client()
         runtime.toggle_autoreplace()
         assert client.get("/api/status").json()["autoreplace"] is False
+
+    def test_status_track_ai_toggle(self) -> None:
+        """Переключатель авто-проверки орфографии (#44) виден в статусе."""
+        client, runtime, _fake = make_client()
+        runtime.toggle_ai_autoreplace()
+        assert client.get("/api/status").json()["ai_autoreplace"] is True
 
 
 class TestActions:

@@ -852,6 +852,20 @@ class Runtime:
         if self._ports.on_state_changed is not None:
             self._ports.on_state_changed()
 
+    def toggle_ai_autoreplace(self) -> None:
+        """Вкл/выкл автоматической проверки орфографии (AI-автозамена слова).
+
+        Пункт меню трея (#44): быстрое отключение авто-правки через LLM
+        без окна настроек; состояние сохраняется в config.json и
+        переживает перезапуск.
+        """
+        self.settings.ai.autoreplace_llm = not self.settings.ai.autoreplace_llm
+        self._save_settings()
+        state = "включена" if self.settings.ai.autoreplace_llm else "выключена"
+        logger.info("автоматическая проверка орфографии (AI-автозамена) %s", state)
+        if self._ports.on_state_changed is not None:
+            self._ports.on_state_changed()
+
     def convert_last_word(self) -> None:
         """Pause: конвертировать последнее слово в другой раскладке."""
         if not self._last_word_vks:

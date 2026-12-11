@@ -115,7 +115,9 @@ class TrayIcon(QSystemTrayIcon):
         self._on_quit = on_quit
         self._menu = QMenu()
         self.setContextMenu(self._menu)
-        self._state_key: tuple[Language | None, bool, str, str | None, bool] | None = None
+        self._state_key: (
+            tuple[Language | None, bool, str, str | None, bool, bool] | None
+        ) = None
         #: воркер добавления слова (живёт, пока идёт запрос к LLM)
         self._word_worker: WordAddWorker | None = None
 
@@ -150,7 +152,8 @@ class TrayIcon(QSystemTrayIcon):
         active_profile = self._runtime.settings.ai.active_profile
         last_word = self._runtime.last_word()
         local_only = self._runtime.settings.network.local_network_only
-        key = (lang, enabled, active_profile, last_word, local_only)
+        spell_auto = self._runtime.settings.ai.autoreplace_llm
+        key = (lang, enabled, active_profile, last_word, local_only, spell_auto)
         if key == self._state_key:
             return
         self._state_key = key
@@ -181,6 +184,19 @@ class TrayIcon(QSystemTrayIcon):
         toggle.setChecked(settings.autoreplace_enabled)
         toggle.triggered.connect(self._runtime.toggle_autoreplace)
         self._menu.addAction(toggle)
+
+        # авто-проверка орфографии (AI-автозамена слова по пробелу через LLM):
+        # переключатель в трее (#44) — отключить авто-правку одним кликом,
+        # не открывая окно настроек; состояние сохраняется в config.json
+        spell_toggle = QAction("Проверка орфографии (авто)", self._menu)
+        spell_toggle.setCheckable(True)
+        spell_toggle.setChecked(settings.ai.autoreplace_llm)
+        spell_toggle.setToolTip(
+            "Автоматическое исправление слов через LLM по пробелу: "
+            "раскладка и опечатки. Выключите, если правки не нужны."
+        )
+        spell_toggle.triggered.connect(self._runtime.toggle_ai_autoreplace)
+        self._menu.addAction(spell_toggle)
 
         convert_menu = self._menu.addMenu("Конвертация")
         assert convert_menu is not None
