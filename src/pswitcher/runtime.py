@@ -886,7 +886,14 @@ class Runtime:
             self._ports.on_state_changed()
 
     def convert_last_word(self) -> None:
-        """Pause: конвертировать последнее слово в другой раскладке."""
+        """Pause: конвертировать последнее слово в другой раскладке.
+
+        После успешной замены раскладка ОС переключается на язык
+        замены: печатание идёт через KEYEVENTF_UNICODE (раскладка не
+        влияет), но следующее слово пользователь набирает уже в другом
+        языке — раскладка должна совпадать с заменой, как после
+        автозамены по пробелу.
+        """
         if not self._last_word_vks:
             logger.debug("convert_last_word: нет слова для конвертации")
             return
@@ -905,12 +912,16 @@ class Runtime:
         focus = self._ports.get_focus_context()
         if self._last_word_spaced:
             # стереть слово и пробел, напечатать замену и пробел
-            self._ports.replace_word(
+            ok = self._ports.replace_word(
                 len(word) + 1, converted + " ", expected_focus=focus
             )
         else:
-            self._ports.replace_word(len(word), converted, expected_focus=focus)
+            ok = self._ports.replace_word(
+                len(word), converted, expected_focus=focus
+            )
         self._reset_last_word()
+        if ok:
+            self._switch_layout_for_text(converted, lang)
 
     def convert_selection(self) -> None:
         """Shift+Pause: конвертировать выделение (повтор — вернуть обратно).
@@ -919,6 +930,8 @@ class Runtime:
         (как Pause): буфер после Ctrl+C пуст, слово точно только что
         набрано. Действие выполняется через run_async: захват выделения
         занимает до 300 мс — дольше нельзя в потоке LL-хука.
+        После успешной вставки раскладка ОС переключается на язык
+        замены (см. _switch_layout_for_text).
         """
         try:
             text = self._ports.copy_selection()
@@ -933,7 +946,26 @@ class Runtime:
         converted = self._toggler.convert(text, layout_convert_auto(text))
         if converted == text:
             return
-        self._ports.paste_text(converted)
+        if self._ports.paste_text(converted):
+            self._switch_layout_for_text(converted, self._current_layout())
+
+    def _switch_layout_for_text(self, text: str, current: Language | None) -> None:
+        """Сменить раскладку ОС под язык заменённого текста (после замены).
+
+        Ручная замена печатает текст через KEYEVENTF_UNICODE — раскладка
+        на сам печатаемый текст не влияет, но продолжать набор человек
+        будет в языке замены: раскладка ОС переключается следом
+        ("смена раскладки в соответствии с заменой"). Смена выполняется
+        только ПОСЛЕ успешной замены: до неё переворот раскладки в
+        середине слова порождал «нераспознанные» слова (#36), а при
+        отмене замены (уход фокуса, сбой буфера) текст остаётся как
+        был — раскладку трогать нельзя.
+        """
+        target = detect_language(text)
+        if target == current:
+            return
+        logger.info("раскладка переключена под замену: %s", target)
+        self._ports.switch_layout(target)
 
     # --- AI-автозамена слова через LLM (раскладка + опечатки) ---
 

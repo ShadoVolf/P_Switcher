@@ -245,6 +245,77 @@ class TestHotkeyActions:
         assert not runtime.settings.autoreplace_enabled
 
 
+class TestManualConvertSwitchesLayout:
+    """Ручная замена переключает раскладку ОС в соответствии с заменой.
+
+    Автозамена по пробелу и AI-исправление уже переключали раскладку;
+    ручная конвертация (Pause, Shift+Pause) — нет: замена печатается
+    Unicode-событиями, а раскладка ОС оставалась прежней, и следующее
+    слово пользователь набирал в старой раскладке.
+    """
+
+    def test_pause_switches_layout_to_converted_language(self) -> None:
+        runtime, fake = make_sync_runtime(settings=manual_settings())
+        runtime.handle_event("down", ord("G"))
+        runtime.handle_event("down", KEY_NAMES["pause"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == [(6, "привет")]
+        # раскладка была en, замена «привет» — переключение на ru
+        assert fake.switch_calls == ["ru"]
+        assert fake.layout == "ru"
+
+    def test_pause_from_ru_switches_back_to_en(self) -> None:
+        ports = FakePorts(layout="ru")
+        runtime, fake = make_sync_runtime(ports=ports, settings=manual_settings())
+        runtime.handle_event("down", ord("G"))
+        runtime.handle_event("down", KEY_NAMES["pause"], word_vks=GHBDTN_VKS)
+        # в ru-раскладке те же клавиши дают «привет», замена «ghbdtn»
+        assert fake.replacements == [(6, "ghbdtn")]
+        assert fake.switch_calls == ["en"]
+
+    def test_pause_no_switch_when_word_not_replaced(self) -> None:
+        """Замена отменена (уход фокуса) — раскладка не трогается."""
+        fake = FakePorts()
+        ports_obj = dataclasses.replace(
+            fake.to_ports(),
+            run_async=lambda job: job(),
+            replace_word=lambda count, text, expected_focus=None: False,
+        )
+        runtime = Runtime(manual_settings(), ports=ports_obj)
+        runtime.handle_event("down", ord("G"))
+        runtime.handle_event("down", KEY_NAMES["pause"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == []
+        assert fake.switch_calls == []
+
+    def test_shift_pause_switches_layout_and_back(self) -> None:
+        ports = FakePorts()
+        runtime, fake = make_sync_runtime(ports=ports)
+        ports.copied = ["ghbdtn", "привет"]
+        runtime.handle_event("down", KEY_NAMES["shift"])
+        runtime.handle_event("down", KEY_NAMES["pause"])
+        assert ports.pasted == ["привет"]
+        assert fake.switch_calls == ["ru"]
+        # возврат исходного — раскладка возвращается тоже
+        runtime.handle_event("down", KEY_NAMES["shift"])
+        runtime.handle_event("down", KEY_NAMES["pause"])
+        assert ports.pasted == ["привет", "ghbdtn"]
+        assert fake.switch_calls == ["ru", "en"]
+
+    def test_shift_pause_no_switch_when_paste_failed(self) -> None:
+        fake = FakePorts()
+        ports_obj = dataclasses.replace(
+            fake.to_ports(),
+            run_async=lambda job: job(),
+            paste_text=lambda text: False,
+        )
+        ports = FakePorts()
+        ports.copied = ["ghbdtn"]
+        runtime = Runtime(Settings(), ports=ports_obj)
+        runtime._ports = dataclasses.replace(runtime._ports, copy_selection=ports._copy)
+        runtime.handle_event("down", KEY_NAMES["shift"])
+        runtime.handle_event("down", KEY_NAMES["pause"])
+        assert fake.switch_calls == []
+
+
 class TestAutoreplace:
     def test_space_triggers_convert(self) -> None:
         runtime, fake = make_sync_runtime(settings=Settings())
