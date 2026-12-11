@@ -1,4 +1,4 @@
-"""Низкоуровневый хук мыши (WH_MOUSE_LL): правая кнопка → меню перевода.
+"""Низкоуровневый хук мыши (WH_MOUSE_LL): правая кнопка -> меню перевода.
 
 Работает только на Windows (на других ОС start() поднимает RuntimeError).
 Ловит нажатие правой кнопки и спрашивает решение у колбэка синхронно:
@@ -7,6 +7,15 @@ on_right_down(event) -> bool («проглотить клик?»). Решени�
 проверка «есть ли выделение» (Ctrl+C, ~300 мс) остаётся за вызывающим
 кодом и выполняется в фоне: LL-хук нельзя задерживать дольше пары
 миллисекунд, иначе система его снимет.
+
+Каждое уин-событие мыши (включая движения, инжектированные Dameware/RDP)
+проходит через колбэк LL-хука прежде, чем попадёт в приложение, поэтому:
+- ставится хук только при включённом меню ПКМ и снимается в удалённых
+  сессиях (решение в Runtime.right_click_hook_state, #39);
+- разбор MSLLHOOKSTRUCT выполняется только для WM_RBUTTONDOWN: остальные
+  события (движения, колёсико) возвращаются в цепочку сразу (#39);
+- message loop — блокирующий GetMessageW (как в keyboard_hook): прежний
+  PeekMessageW + sleep(10ms) будил поток 100 раз в секунду (#39).
 
 Проглоченный клик не доходит до приложения — нативное контекстное меню
 не открывается. Если выделения не оказалось, UI переотправляет клик
@@ -157,14 +166,14 @@ class MouseHook:
             wintypes.LPARAM,
         )
         user32.CallNextHookEx.restype = ctypes.c_long
-        user32.PeekMessageW.argtypes = (
+        user32.GetMessageW.argtypes = (
             ctypes.POINTER(wintypes.MSG),
             wintypes.HWND,
             wintypes.UINT,
             wintypes.UINT,
-            wintypes.UINT,
         )
-        user32.PeekMessageW.restype = wintypes.BOOL
+        # BOOL, но GetMessage может вернуть -1 при ошибке — знаковый тип
+        user32.GetMessageW.restype = ctypes.c_ssize_t
         user32.TranslateMessage.argtypes = (ctypes.POINTER(wintypes.MSG),)
         user32.TranslateMessage.restype = wintypes.BOOL
         user32.DispatchMessageW.argtypes = (ctypes.POINTER(wintypes.MSG),)
@@ -181,7 +190,11 @@ class MouseHook:
 
         def _proc(n_code: int, w_param: int, l_param: int) -> int:
             suppress = False
-            if n_code == HC_ACTION:
+            # быстрый путь: ctypes-разбор структуры и GetAsyncKeyState —
+            # только для правого клика; движения и колёсико (их всегда
+            # большинство, в удалённых сессиях — пачки) сразу идут в
+            # цепочку хуков (#39)
+            if n_code == HC_ACTION and w_param == WM_RBUTTONDOWN:
                 try:
                     suppress = self._handle(w_param, l_param, user32)
                 except Exception:
@@ -211,16 +224,23 @@ class MouseHook:
         self._ready.set()
         logger.info("WH_MOUSE_LL установлен (id=%s)", self._hook_id)
 
+        # message loop — обязателен для LL-хука. GetMessage блокируется
+        # до события: поток не просыпается без событий. Прежний вариант
+        # PeekMessageW + sleep(10ms) будил поток 100 раз в секунду и
+        # добавлял до 10 мс к доставке каждого уин-события мыши
+        # (заметно в удалённых сессиях) — #39. stop() посылает
+        # WM_QUIT в этот поток — блокировка прерывается.
         msg = wintypes.MSG()
         while not self._stop.is_set():
-            has = user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1)  # PM_REMOVE
-            if has:
-                if msg.message == WM_QUIT:
-                    break
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-            else:
-                time.sleep(0.01)
+            result = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if result <= 0:  # 0 — WM_QUIT, -1 — ошибка очереди сообщений
+                if result < 0:
+                    logger.error("GetMessageW failed: %s", ctypes.get_last_error())
+                break
+            if msg.message == WM_QUIT:
+                break
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
 
         if self._hook_id:
             user32.UnhookWindowsHookEx(self._hook_id)

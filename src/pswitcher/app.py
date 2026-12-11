@@ -148,6 +148,7 @@ def _run_gui(runtime: Runtime) -> int:
         settings_dialog.exec()
         settings_dialog = None
         tray.update_state()
+        sync_mouse_hook()  # режим ПКМ мог смениться — применить сразу
 
     def open_connections() -> None:
         """Открыть окно проверки подключений к сервисам и LLM (одно сразу)."""
@@ -227,22 +228,53 @@ def _run_gui(runtime: Runtime) -> int:
     runtime.set_state_listener(tray.update_state)
     tray.start()
 
-    # меню перевода по правой кнопке мыши (у курсора); хук мыши живёт,
-    # пока жив GUI: клики без выделения проходят в приложение как обычно
+    # меню перевода по правой кнопке мыши (у курсора). WH_MOUSE_LL стоит
+    # на пути КАЖДОГО события мыши системы (в т.ч. движений, инжектиро-
+    # ванных Dameware/RDP): ставится только при включённом меню ПКМ,
+    # снимается в удалённых (RDP) сессиях и перепроверяется по таймеру —
+    # раньше висел всегда, и каждое движение мыши шло в Python-колбэк,
+    # подтормаживая курсор при удалённом подключении (#39)
     translate_menu = TranslateMenuController(runtime)
     mouse_hook = None
-    if sys.platform == "win32":
-        from pswitcher.win.mouse_hook import MouseHook
 
-        try:
-            mouse_hook = MouseHook(
-                lambda event: translate_menu.on_right_down(
-                    event.x, event.y, event.ctrl
+    def sync_mouse_hook() -> None:
+        """Привести WH_MOUSE_LL в соответствие с настройками и сессией.
+
+        Решение — Runtime.right_click_hook_state: меню ПКМ выключено
+        (дефолт) — хука нет вовсе; RDP-сессия — хук снят (галочка
+        «выключать в удалённых сессиях»); иначе хук установлен.
+        """
+        nonlocal mouse_hook
+        if sys.platform != "win32":
+            return
+        wanted, reason = runtime.right_click_hook_state()
+        if wanted and mouse_hook is None:
+            try:
+                from pswitcher.win.mouse_hook import MouseHook
+
+                hook = MouseHook(
+                    lambda event: translate_menu.on_right_down(
+                        event.x, event.y, event.ctrl
+                    )
                 )
-            )
-            mouse_hook.start()
-        except RuntimeError as exc:
-            logger.warning("mouse-хук не запущен, меню ПКМ недоступно: %s", exc)
+                hook.start()
+                mouse_hook = hook
+                logger.info("mouse-хук установлен: меню ПКМ активно")
+            except RuntimeError as exc:
+                logger.warning("mouse-хук не запущен, меню ПКМ недоступно: %s", exc)
+        elif not wanted and mouse_hook is not None:
+            mouse_hook.stop()
+            mouse_hook = None
+            logger.info("mouse-хук снят (%s)", reason)
+
+    sync_mouse_hook()
+
+    # удалённая сессия может начаться/закончиться, режим ПКМ — смениться
+    # в настройках: периодическая сверка применяет это без перезапуска
+    mouse_timer = QTimer()
+    mouse_timer.setInterval(30000)
+    mouse_timer.timeout.connect(sync_mouse_hook)
+    mouse_timer.start()
 
     # опрос буфера обмена: новые копирования попадают в историю
     poll = QTimer()
@@ -252,6 +284,7 @@ def _run_gui(runtime: Runtime) -> int:
 
     code = app.exec()
     poll.stop()
+    mouse_timer.stop()
     if mouse_hook is not None:
         mouse_hook.stop()
     runtime.stop()

@@ -731,3 +731,63 @@ class TestFocusTracking:
         runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
         assert fake.replacements == [(6, "привет ")]
         assert fake.replace_focus == [None]
+
+
+class TestRightClickHookState:
+    """WH_MOUSE_LL ставится только при включённом меню ПКМ (#39)."""
+
+    def test_default_menu_off_no_hook(self) -> None:
+        """Дефолт (меню ПКМ выключено) — хука нет вовсе."""
+        runtime, _ = make_runtime()
+        assert runtime.right_click_hook_state() == (False, "menu_off")
+
+    def test_translate_disabled_no_hook(self) -> None:
+        """Смена языка текста выключена галочкой — хука нет."""
+        settings = Settings()
+        settings.translate.enabled = False
+        settings.translate.right_click = "right"
+        runtime = Runtime(settings, ports=FakePorts().to_ports())
+        assert runtime.right_click_hook_state() == (False, "menu_off")
+
+    def test_menu_on_installs_hook(self, monkeypatch) -> None:
+        """Меню ПКМ включено, сессия локальная — хук ставится."""
+        settings = Settings()
+        settings.translate.right_click = "right"
+        monkeypatch.setattr(
+            "pswitcher.win.remote_session.is_remote_session", lambda: False
+        )
+        runtime = Runtime(settings, ports=FakePorts().to_ports())
+        assert runtime.right_click_hook_state() == (True, "")
+
+    def test_remote_session_blocks_hook(self, monkeypatch) -> None:
+        """RDP-сессия при включённой по умолчанию галочке — хук снят."""
+        settings = Settings()
+        settings.translate.right_click = "right"
+        monkeypatch.setattr(
+            "pswitcher.win.remote_session.is_remote_session", lambda: True
+        )
+        runtime = Runtime(settings, ports=FakePorts().to_ports())
+        assert runtime.right_click_hook_state() == (False, "remote")
+
+    def test_remote_session_allowed_when_opt_out(self, monkeypatch) -> None:
+        """Галочка «выключать в удалённых сессиях» снята — хук ставится."""
+        settings = Settings()
+        settings.translate.right_click = "right"
+        settings.translate.right_click_remote_off = False
+        monkeypatch.setattr(
+            "pswitcher.win.remote_session.is_remote_session", lambda: True
+        )
+        runtime = Runtime(settings, ports=FakePorts().to_ports())
+        assert runtime.right_click_hook_state() == (True, "")
+
+    def test_menu_on_after_apply_settings(self, monkeypatch) -> None:
+        """Смена режима ПКМ в настройках применяется без перезапуска."""
+        runtime, _ = make_runtime()
+        assert runtime.right_click_hook_state() == (False, "menu_off")
+        new_settings = Settings()
+        new_settings.translate.right_click = "ctrl_right"
+        monkeypatch.setattr(
+            "pswitcher.win.remote_session.is_remote_session", lambda: False
+        )
+        runtime.apply_settings(new_settings)
+        assert runtime.right_click_hook_state() == (True, "")

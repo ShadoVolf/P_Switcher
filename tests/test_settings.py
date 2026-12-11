@@ -103,3 +103,21 @@ class TestPersistence:
         Settings().save(path)
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data["hotkeys"]["convert_selection"] == "Shift+Pause"
+
+
+class TestRemoteSessionSetting:
+    """Галочка «выключать меню ПКМ в удалённых сессиях» (#39)."""
+
+    def test_default_true(self) -> None:
+        s = Settings()
+        assert s.translate.right_click_remote_off is True
+
+    def test_roundtrip(self) -> None:
+        s = Settings()
+        s.translate.right_click_remote_off = False
+        restored = Settings.from_dict(s.to_dict())
+        assert restored.translate.right_click_remote_off is False
+
+    def test_invalid_ignored(self) -> None:
+        restored = Settings.from_dict({"translate": {"right_click_remote_off": "да"}})
+        assert restored.translate.right_click_remote_off is True

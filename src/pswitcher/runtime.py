@@ -596,6 +596,35 @@ class Runtime:
 
     # --- меню по правой кнопке мыши ---
 
+    def right_click_hook_state(self) -> tuple[bool, str]:
+        """Нужен ли WH_MOUSE_LL сейчас: (ставить?, причина).
+
+        Хук мыши стоит на пути каждого события мыши системы (в том
+        числе движений, инжектированных Dameware/RDP): при выключенном
+        меню ПКМ он не нужен вовсе — раньше ставился всегда, и каждое
+        движение мыши шло в Python-колбэк, подтормаживая курсор в
+        удалённых сессиях (#39). Ставится только при включённой смене
+        языка текста (translate.enabled) и режиме ПКМ; в RDP-сессии
+        снимается галочкой right_click_remote_off (по умолчанию вкл).
+
+        Причины: "" — ставить; "menu_off" — меню ПКМ выключено;
+        "remote" — RDP-сессия. Вызывается из GUI при старте, после
+        настроек и в периодической сверке.
+        """
+        if not (
+            self.settings.translate.enabled
+            and self.settings.translate.right_click != "off"
+        ):
+            return False, "menu_off"
+        if self.settings.translate.right_click_remote_off:
+            try:
+                from pswitcher.win.remote_session import is_remote_session
+            except Exception:  # pragma: no cover — нестандартные сборки
+                return True, ""
+            if is_remote_session():
+                return False, "remote"
+        return True, ""
+
     def should_take_right_click(self, ctrl_held: bool) -> bool:
         """Решение для mouse-хука: перехватить правый клик (True).
 

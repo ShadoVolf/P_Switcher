@@ -162,6 +162,11 @@ class TranslateSettings:
     #: меню перевода по правой кнопке мыши:
     #: off — выключено; ctrl_right — Ctrl+ПКМ; right — любая ПКМ
     right_click: str = "off"
+    #: не ставить WH_MOUSE_LL в удалённых (RDP) сессиях: LL-хук мыши
+    #: добавляет задержку каждому событию мыши, в удалённой сессии
+    #: это заметно (#39). Dameware/VNC флаг RDP не ставят — их
+    #: обработка: держать меню ПКМ выключенным (тогда хука нет вовсе)
+    right_click_remote_off: bool = True
 
 
 @dataclasses.dataclass
@@ -245,6 +250,9 @@ class Settings:
                         "right",
                     ):
                         tr.right_click = right_click
+                    remote_off = value.get("right_click_remote_off")
+                    if isinstance(remote_off, bool):
+                        tr.right_click_remote_off = remote_off
                     settings.translate = tr
             elif field.name == "network":
                 # секция — словарь; не-словарь игнорируется (тип: NetworkSettings)
