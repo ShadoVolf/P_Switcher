@@ -104,6 +104,7 @@ class TrayIcon(QSystemTrayIcon):
         open_settings: Callable[[], None] | None = None,
         open_clipboard: Callable[[], None] | None = None,
         open_connections: Callable[[], None] | None = None,
+        open_web_console: Callable[[], None] | None = None,
         on_quit: Callable[[], None] | None = None,
         parent: QObject | None = None,
     ) -> None:
@@ -112,6 +113,7 @@ class TrayIcon(QSystemTrayIcon):
         self._open_settings = open_settings
         self._open_clipboard = open_clipboard
         self._open_connections = open_connections
+        self._open_web_console = open_web_console
         self._on_quit = on_quit
         self._menu = QMenu()
         self.setContextMenu(self._menu)
@@ -255,6 +257,15 @@ class TrayIcon(QSystemTrayIcon):
             connections = QAction("Проверка подключений...", self._menu)
             connections.triggered.connect(self._open_connections)
             self._menu.addAction(connections)
+        if self._open_web_console is not None:
+            web = QAction("Веб-консоль...", self._menu)
+            web.setToolTip(
+                "Открыть веб-консоль в браузере: вкладки настроек, "
+                "живой журнал и монитор ресурсов. Выключенная консоль "
+                "включается и запоминается в config.json."
+            )
+            web.triggered.connect(self._open_web_console)
+            self._menu.addAction(web)
         if self._open_settings is not None:
             settings_action = QAction("Настройки...", self._menu)
             settings_action.triggered.connect(self._open_settings)

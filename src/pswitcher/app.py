@@ -69,6 +69,20 @@ def setup_logging(level: int = logging.INFO) -> None:
     )
 
 
+def _make_web_console(runtime: Runtime) -> WebConsole | None:
+    """Объект веб-консоли (None - не установлены fastapi/uvicorn).
+
+    Объект создаётся всегда, даже при выключенной настройке: из трея
+    консоль можно открыть одним кликом - он включит её и запомнит.
+    """
+    try:
+        from pswitcher.webconsole import WebConsole
+    except ImportError as exc:
+        logger.warning("веб-консоль недоступна: нет зависимости (%s)", exc)
+        return None
+    return WebConsole(runtime)
+
+
 def main() -> int:
     """Запустить приложение. Возвращает код завершения процесса."""
     setup_logging()
@@ -102,9 +116,13 @@ def main() -> int:
     # страховка: хук снимается даже при аварийном завершении GUI-цикла
     atexit.register(runtime.stop)
 
-    # веб-консоль до GUI: сервер в потоке-демоне, GUI-таймер синхронизирует
-    # её с настройками (вкл/выкл, адрес, порт применяются на лету, #40)
-    web_console = _start_web_console(runtime)
+    # веб-консоль до GUI: сервер в потоке-демоне стартует только при
+    # включённой настройке; объект консоли живёт всегда - из трея её
+    # можно открыть одним кликом (#40). GUI-таймер синхронизирует её
+    # с настройками (вкл/выкл, адрес, порт применяются на лету)
+    web_console = _make_web_console(runtime)
+    if web_console is not None and runtime.settings.web_console.enabled:
+        web_console.start()
 
     try:
         return _run_gui(runtime, web_console)
@@ -117,21 +135,11 @@ def main() -> int:
         runtime.stop()
 
 
-def _start_web_console(runtime: Runtime) -> WebConsole | None:
-    """Поднять веб-консоль по настройкам (None — выключена или нет библиотек)."""
-    if not runtime.settings.web_console.enabled:
-        return None
-    from pswitcher.webconsole import WebConsole
-
-    console = WebConsole(runtime)
-    console.start()
-    return console
-
-
 def _run_gui(runtime: Runtime, web_console: WebConsole | None = None) -> int:
     """Трей + окна PySide6; блокируется до выхода из меню трея."""
-    from PySide6.QtCore import QObject, QTimer, Signal
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
     from pswitcher.core.textops import EditSpan
     from pswitcher.ui.clipboard_window import ClipboardWindow
@@ -196,6 +204,35 @@ def _run_gui(runtime: Runtime, web_console: WebConsole | None = None) -> int:
         runtime.set_ui_busy(False)
         clipboard_window = None
 
+    def open_web_console_in_browser() -> None:
+        """Открыть веб-консоль в браузере (пункт трея).
+
+        Выключенная консоль включается: галочка сохраняется в
+        config.json и сервер стартует сразу; адрес 0.0.0.0 открывается
+        как 127.0.0.1 (браузер всегда идёт на локальную машину).
+        """
+        if web_console is None:
+            QMessageBox.information(
+                None,
+                "Веб-консоль",
+                "Веб-консоль недоступна: не установлены fastapi и uvicorn\n"
+                "(pip install fastapi uvicorn) или их нет в сборке.",
+            )
+            return
+        if not web_console.is_running:
+            runtime.settings.web_console.enabled = True
+            runtime.save_settings()
+            web_console.start()
+        url = web_console.url
+        if url is None:
+            QMessageBox.warning(
+                None,
+                "Веб-консоль",
+                "Веб-консоль не запустилась (порт занят?), подробности в журнале.",
+            )
+            return
+        QDesktopServices.openUrl(QUrl(url))
+
     class ClipboardBridge(QObject):
         """Мост поток хука → GUI-поток: открывает окно Ctrl+`."""
 
@@ -245,6 +282,7 @@ def _run_gui(runtime: Runtime, web_console: WebConsole | None = None) -> int:
         open_settings=open_settings,
         open_clipboard=open_clipboard_window,
         open_connections=open_connections,
+        open_web_console=open_web_console_in_browser,
         on_quit=quit_app,
     )
     runtime.set_state_listener(tray.update_state)
@@ -304,7 +342,8 @@ def _run_gui(runtime: Runtime, web_console: WebConsole | None = None) -> int:
     poll.timeout.connect(clipboard_history.record_current)
     poll.start()
 
-    # веб-консоль: сверка с настройками раз в 3 с (вкл/выкл, адрес, порт)
+    # веб-консоль: сверка с настройками раз в 3 с (вкл/выкл, адрес, порт;
+    # объект есть даже у выключенной консоли - синхронизация её остановит)
     web_timer = QTimer()
     web_timer.setInterval(3000)
     if web_console is not None:
@@ -324,7 +363,11 @@ def _run_gui(runtime: Runtime, web_console: WebConsole | None = None) -> int:
 
 
 def _run_console(runtime: Runtime, web_console: WebConsole | None = None) -> int:
-    """Режим без GUI: только горячие клавиши, выход по Ctrl+C."""
+    """Режим без GUI: только горячие клавиши, выход по Ctrl+C.
+
+    Консольный режим тоже держит объект веб-консоли: включение её в
+    config.json извне (PUT /api/settings) поднимает сервер через sync.
+    """
     logger.info("горячие клавиши активны; Ctrl+C в консоли — выход")
     try:
         while runtime.is_running:

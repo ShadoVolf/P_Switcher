@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from pswitcher import __version__
 from pswitcher.core.settings import Settings
 from pswitcher.runtime import Runtime
-from pswitcher.webconsole import LOG_BUFFER_SIZE, create_app
+from pswitcher.webconsole import LOG_BUFFER_SIZE, WebConsole, create_app
 from test_runtime import (
     FakePorts,
 )
@@ -263,6 +263,18 @@ class TestWordDict:
         second = client.post("/api/word/dict", json={"word": "пёс"})
         assert second.status_code == 409
         release.set()
+
+
+class TestConsoleLifecycle:
+    """Жизненный цикл консоли вне HTTP: url для открытия из трея."""
+
+    def test_url_maps_wildcard_host(self) -> None:
+        console = WebConsole(Runtime(Settings(), ports=FakePorts().to_ports()))
+        assert console.url is None
+        console._bound = ("0.0.0.0", 8765)
+        assert console.url == "http://127.0.0.1:8765/"
+        console._bound = ("127.0.0.1", 9001)
+        assert console.url == "http://127.0.0.1:9001/"
 
 
 class TestLogs:

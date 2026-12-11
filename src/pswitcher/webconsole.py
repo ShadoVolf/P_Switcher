@@ -674,6 +674,20 @@ class WebConsole:
         """Текущая привязка (host, port) или None."""
         return self._bound
 
+    @property
+    def url(self) -> str | None:
+        """Адрес консоли для браузера (None - сервер не запущен).
+
+        Привязка 0.0.0.0 (::) открывается как 127.0.0.1: доступ извне
+        зависит от сети и токена, но сам браузер идёт на локальный адрес.
+        """
+        if self._bound is None:
+            return None
+        host, port = self._bound
+        if host in ("0.0.0.0", "::"):
+            host = "127.0.0.1"
+        return f"http://{host}:{port}/"
+
 
 def _store_log_handler_on_app(app: FastAPI, handler: RingLogHandler) -> None:
     """Положить хендлер в app.state (для снятия в WebConsole.stop)."""
