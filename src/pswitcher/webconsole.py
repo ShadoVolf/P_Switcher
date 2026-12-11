@@ -21,6 +21,8 @@ API:
   POST /api/autoreplace     — вкл/выкл автозамену {"enabled": bool}
   POST /api/layout          — сменить раскладку EN<->RU активного окна
   POST /api/word/exclude    — слово в исключения {"word": str}
+  POST /api/word/dict       — слово в словарь (отбор через LLM, фон)
+  GET  /api/word/dict       — статус задачи «слово в словарь»
   POST /api/ai/profile      — активный AI-профиль {"name": str}
   GET  /api/settings        — настройки (маскированные)
   PUT  /api/settings        — применить настройки (как config.json)
@@ -56,6 +58,7 @@ from fastapi import (
 from fastapi.staticfiles import StaticFiles
 
 from pswitcher import __version__
+from pswitcher.core.ai import decrypt_api_key, encrypt_api_key
 from pswitcher.core.settings import Settings
 from pswitcher.runtime import Runtime
 
@@ -215,6 +218,122 @@ def _unmask_incoming(incoming: dict[str, Any], current: Settings) -> dict[str, A
     return incoming
 
 
+def _is_stored_blob(value: str, runtime: Runtime) -> bool:
+    """True, если значение - настоящий зашифрованный ключ, а не открытый.
+
+    Проверка обратным преобразованием: расшифровали и зашифровали то же
+    самое (детерминированный протектор) - это блоб, оставляем как есть.
+    DPAPI-протектор недетерминирован (соль в блобе): для него проверка
+    честно говорит "не блоб", и ключ просто перешифровывается - значение
+    ключа сохраняется в любом случае. Случайная строка, похожая на
+    base64, расшифровывается в мусор и round-trip не проходит.
+    """
+    with suppress(Exception):
+        key = decrypt_api_key(value, runtime.key_protector)
+        if encrypt_api_key(key, runtime.key_protector) == value:
+            return True
+    return False
+
+
+def _prepare_incoming(incoming: dict[str, Any], runtime: Runtime) -> dict[str, Any]:
+    """Подготовить ключи API из формы консоли к сохранению.
+
+    - маска «****» — ключ не менялся: настоящий блоб из текущих настроек;
+    - значение расшифровывается протектором — это настоящий блоб
+      (например, скопированный из config.json): оставить как есть;
+    - иначе это открытый ключ из формы консоли — зашифровать (DPAPI),
+      как это делает окно настроек: открытый ключ не должен попасть
+      в config.json в открытом виде.
+    """
+    incoming = _unmask_incoming(incoming, runtime.settings)
+    ai = incoming.get("ai")
+    if not isinstance(ai, dict):
+        return incoming
+    profiles = ai.get("profiles")
+    if not isinstance(profiles, list):
+        return incoming
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        value = profile.get("api_key_encrypted")
+        if not isinstance(value, str) or not value or value == MASK:
+            continue
+        if _is_stored_blob(value, runtime):
+            continue
+        try:
+            profile["api_key_encrypted"] = encrypt_api_key(
+                value, runtime.key_protector
+            )
+        except Exception:
+            # протектор недоступен (не Windows): не роняем сохранение
+            # настроек целиком — значение остаётся как прислано
+            logger.warning("ключ API сохранён без шифрования: нет протектора")
+    return incoming
+
+
+def _sync_autostart(enabled: bool) -> None:
+    """Применить галочку автозапуска (ключ Run в HKCU), как окно настроек.
+
+    Не Windows или сбой ключа — только запись в лог: настройка в памяти
+    всё равно применяется (PUT /api/settings дальше вызывает
+    runtime.apply_settings).
+    """
+    try:
+        from pswitcher.win import autostart
+    except ImportError:
+        logger.debug("автозапуск: модуль недоступен (не Windows)")
+        return
+    try:
+        if not autostart.sync(enabled):
+            logger.warning("автозапуск не применён (ключ Run недоступен)")
+    except (RuntimeError, OSError) as exc:
+        logger.warning("автозапуск не применён: %s", exc)
+
+
+class WordDictJob:
+    """Фоновая задача «слово в словарь» (single-flight).
+
+    Запрос к LLM занимает до 30 с — выполняется в потоке-демоне,
+    статус читается GET /api/word/dict (state: idle | pending | done).
+    Пока задача выполняется, новая не запускается (409): LLM-запросы
+    не должны плодить параллельные потоки из браузера.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state: dict[str, Any] = {"state": "idle"}
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._state)
+
+    def start(self, runtime: Runtime, word: str, lang: str) -> bool:
+        """Запустить задачу; False — предыдущая ещё выполняется."""
+        with self._lock:
+            if self._state.get("state") == "pending":
+                return False
+            self._state = {"state": "pending"}
+
+        def job() -> None:
+            try:
+                result = runtime.add_word_to_dictionary(word, lang)
+                state: dict[str, Any] = {
+                    "state": "done",
+                    "ok": result.ok,
+                    "word": result.word,
+                    "lang": result.lang,
+                    "detail": result.detail,
+                }
+            except Exception as exc:  # сбой задачи — не сбой приложения
+                logger.exception("слово в словарь: сбой фоновой задачи")
+                state = {"state": "done", "ok": False, "detail": str(exc)}
+            with self._lock:
+                self._state = state
+
+        threading.Thread(target=job, daemon=True, name="web-word-dict").start()
+        return True
+
+
 def create_app(runtime: Runtime) -> FastAPI:
     """Собрать FastAPI-приложение консоли поверх работающего Runtime."""
     log_handler = RingLogHandler()
@@ -265,6 +384,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     app = FastAPI(title=APP_TITLE, version=__version__, lifespan=lifespan)
     app.state.log_handler = log_handler
     app.state.broadcaster = broadcaster
+    app.state.word_job = WordDictJob()
 
     @app.get("/api/status")
     def get_status(_: None = Depends(_require_token)) -> dict[str, Any]:
@@ -307,6 +427,39 @@ def create_app(runtime: Runtime) -> FastAPI:
             "excluded_words": list(runtime.settings.excluded_words),
         }
 
+    @app.post("/api/word/dict")
+    def post_word_dict(
+        payload: JsonBody = None,
+        _token: None = Depends(_require_token),
+    ) -> dict[str, Any]:
+        """Слово в пользовательский словарь (отбор через LLM, как в настройках).
+
+        Запрос к LLM занимает до 30 с: задача уходит в фоновый поток;
+        статус — GET /api/word/dict (state: idle | pending | done).
+        """
+        data = payload or {}
+        word = data.get("word")
+        lang = data.get("lang", "auto")
+        if not isinstance(word, str) or not word.strip():
+            raise HTTPException(
+                status_code=422,
+                detail='ожидался {"word": str, "lang": "auto"|"ru"|"en"}',
+            )
+        if lang not in ("auto", "ru", "en"):
+            raise HTTPException(status_code=422, detail="lang: auto, ru или en")
+        job: WordDictJob = app.state.word_job
+        if not job.start(runtime, word.strip(), lang):
+            raise HTTPException(
+                status_code=409, detail="предыдущий запрос ещё выполняется"
+            )
+        return {"ok": True, "queued": True}
+
+    @app.get("/api/word/dict")
+    def get_word_dict(_token: None = Depends(_require_token)) -> dict[str, Any]:
+        """Статус задачи «слово в словарь» (idle | pending | done)."""
+        job: WordDictJob = app.state.word_job
+        return job.status()
+
     @app.post("/api/ai/profile")
     def post_ai_profile(
         payload: JsonBody = None,
@@ -338,14 +491,18 @@ def create_app(runtime: Runtime) -> FastAPI:
         """Применить настройки без перезапуска (и сохранить в config.json).
 
         Маска «****» в ключах профиля заменяется настоящим значением из
-        текущих настроек — отправить маску назад безопасно.
+        текущих настроек — отправить маску назад безопасно; открытый
+        ключ из формы консоли шифруется (DPAPI), как в окне настроек.
+        Смена галочки автозапуска синхронизирует ключ Run в реестре.
         """
         if not isinstance(payload, dict):
             raise HTTPException(
                 status_code=422, detail="ожидался объект настроек (JSON)"
             )
-        incoming = _unmask_incoming(payload, runtime.settings)
+        incoming = _prepare_incoming(payload, runtime)
         new_settings = Settings.from_dict(incoming)
+        if new_settings.autostart != runtime.settings.autostart:
+            _sync_autostart(new_settings.autostart)
         runtime.apply_settings(new_settings)
         return {"ok": True, "settings": _masked_settings(runtime.settings)}
 

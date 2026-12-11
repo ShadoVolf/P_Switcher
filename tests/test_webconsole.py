@@ -145,6 +145,126 @@ class TestSettings:
         assert client.put("/api/settings", json="строка").status_code == 422
 
 
+class TestSettingsKeys:
+    """Ключи API из формы консоли: открытый ключ шифруется, блоб хранится."""
+
+    def _client_with_protector(self) -> tuple[TestClient, Runtime, FakePorts]:
+        from test_ai import FakeProtector
+
+        settings = Settings()
+        runtime = Runtime(
+            settings, ports=FakePorts().to_ports(), key_protector=FakeProtector()
+        )
+        app = create_app(runtime)
+        return TestClient(app), runtime, None
+
+    def test_put_plaintext_key_is_encrypted(self) -> None:
+        from pswitcher.core.ai import decrypt_api_key
+
+        client, runtime, _fake = self._client_with_protector()
+        payload = runtime.settings.to_dict()
+        payload["ai"]["profiles"][0]["api_key_encrypted"] = "my-plain-key"
+        client.put("/api/settings", json=payload)
+        stored = runtime.settings.ai.profiles[0].api_key_encrypted
+        assert stored != "my-plain-key"
+        assert stored is not None
+        # ключ можно вернуть обратно расшифровкой
+        assert decrypt_api_key(stored, runtime.key_protector) == "my-plain-key"
+
+    def test_put_stored_blob_kept_as_is(self) -> None:
+        from pswitcher.core.ai import encrypt_api_key
+
+        client, runtime, _fake = self._client_with_protector()
+        blob = encrypt_api_key("real-key", runtime.key_protector)
+        payload = runtime.settings.to_dict()
+        payload["ai"]["profiles"][0]["api_key_encrypted"] = blob
+        client.put("/api/settings", json=payload)
+        assert runtime.settings.ai.profiles[0].api_key_encrypted == blob
+
+    def test_put_mask_still_preserves_key(self) -> None:
+        from pswitcher.core.ai import encrypt_api_key
+
+        client, runtime, _fake = self._client_with_protector()
+        blob = encrypt_api_key("real-key", runtime.key_protector)
+        runtime.settings.ai.profiles[0].api_key_encrypted = blob
+        current = client.get("/api/settings").json()
+        assert current["ai"]["profiles"][0]["api_key_encrypted"] == "****"
+        client.put("/api/settings", json=current)
+        assert runtime.settings.ai.profiles[0].api_key_encrypted == blob
+
+    def test_put_autostart_applies_without_registry(self, monkeypatch) -> None:
+        """Не Windows: ключа реестра нет, галочка применяется в настройках."""
+        client, runtime, _fake = self._client_with_protector()
+        payload = runtime.settings.to_dict()
+        payload["autostart"] = True
+        data = client.put("/api/settings", json=payload)
+        assert data.status_code == 200
+        assert runtime.settings.autostart is True
+
+
+class TestWordDict:
+    """Слово в словарь через LLM: очередь, статус, валидация."""
+
+    def test_post_starts_job_and_status_done(self, monkeypatch) -> None:
+        from pswitcher.core.userdict import WordAddResult
+
+        client, runtime, _fake = make_client()
+        calls: list[tuple[str, str]] = []
+
+        def fake_add(word: str, lang: str = "auto") -> WordAddResult:
+            calls.append((word, lang))
+            return WordAddResult(ok=True, word=word, lang="ru", detail="добавлено")
+
+        monkeypatch.setattr(runtime, "add_word_to_dictionary", fake_add)
+        resp = client.post("/api/word/dict", json={"word": "кот", "lang": "ru"})
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True, "queued": True}
+        status = {"state": "pending"}
+        import time as _time
+
+        deadline = _time.monotonic() + 3.0
+        while _time.monotonic() < deadline:
+            status = client.get("/api/word/dict").json()
+            if status["state"] == "done":
+                break
+            _time.sleep(0.05)
+        assert status == {
+            "state": "done",
+            "ok": True,
+            "word": "кот",
+            "lang": "ru",
+            "detail": "добавлено",
+        }
+        assert calls == [("кот", "ru")]
+
+    def test_post_invalid_payload_422(self) -> None:
+        client, _runtime, _fake = make_client()
+        assert client.post("/api/word/dict", json={"word": "   "}).status_code == 422
+        assert client.post("/api/word/dict", json=None).status_code == 422
+        assert client.post(
+            "/api/word/dict", json={"word": "кот", "lang": "de"}
+        ).status_code == 422
+
+    def test_post_conflict_while_pending(self, monkeypatch) -> None:
+        import threading
+
+        client, runtime, _fake = make_client()
+        release = threading.Event()
+
+        def slow_add(word: str, lang: str = "auto"):
+            release.wait(timeout=3.0)
+            from pswitcher.core.userdict import WordAddResult
+
+            return WordAddResult(ok=False, detail="отменено")
+
+        monkeypatch.setattr(runtime, "add_word_to_dictionary", slow_add)
+        first = client.post("/api/word/dict", json={"word": "кот"})
+        assert first.status_code == 200
+        second = client.post("/api/word/dict", json={"word": "пёс"})
+        assert second.status_code == 409
+        release.set()
+
+
 class TestLogs:
     def test_log_records_in_buffer(self) -> None:
         client, _runtime, _fake = make_client()

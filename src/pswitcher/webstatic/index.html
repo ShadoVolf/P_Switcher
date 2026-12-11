@@ -15,18 +15,20 @@
   </div>
 </header>
 
-<main>
-  <section class="card" id="auth-card" hidden>
-    <h2>Доступ</h2>
-    <p class="muted">Консоль защищена токеном (настройка token в config.json).</p>
-    <div class="row">
-      <input id="token" type="password" placeholder="токен доступа" autocomplete="off">
-      <button id="btn-login" class="primary">Войти</button>
-    </div>
-    <p id="auth-error" class="error" hidden></p>
-  </section>
+<section id="auth-card" class="card" hidden>
+  <h2>Доступ</h2>
+  <p class="muted">Консоль защищена токеном (настройка token в config.json).</p>
+  <div class="row">
+    <input id="token" type="password" placeholder="токен доступа" autocomplete="off">
+    <button id="btn-login" class="primary">Войти</button>
+  </div>
+  <p id="auth-error" class="error" hidden></p>
+</section>
 
-  <section class="card">
+<nav id="tabs" class="tabs" hidden></nav>
+
+<main id="pages" hidden>
+  <section class="page card" id="page-status">
     <h2>Состояние</h2>
     <div class="grid">
       <div class="cell">
@@ -40,18 +42,13 @@
       <div class="cell"><span class="label">Хук клавиатуры</span><b id="hook">-</b></div>
       <div class="cell"><span class="label">Меню ПКМ</span><b id="rmb">-</b></div>
       <div class="cell"><span class="label">Сеть</span><b id="net">-</b></div>
-      <div class="cell">
-        <span class="label">AI-профиль</span>
-        <select id="ai-profile"></select>
-      </div>
+      <div class="cell"><span class="label">AI-профиль</span><select id="ai-profile"></select></div>
     </div>
     <div class="row">
       <button id="btn-layout" class="primary">Сменить раскладку (EN &lt;-&gt; RU)</button>
     </div>
     <p class="muted">Переключение раскладки и AI-профиль работают так же, как хоткеи и меню трея.</p>
-  </section>
 
-  <section class="card">
     <h2>Слово в исключения</h2>
     <div class="row">
       <input id="word" placeholder="слово" autocomplete="off">
@@ -61,21 +58,19 @@
     <p id="word-error" class="error" hidden></p>
   </section>
 
-  <section class="card">
-    <h2>Настройки (config.json)</h2>
-    <p class="muted">Ключи API скрыты маской **** и не перезаписываются ею при сохранении.
-       Настройки применяются без перезапуска приложения.</p>
-    <textarea id="settings" rows="16" spellcheck="false"></textarea>
+  <section class="page card" id="page-logs">
+    <h2>Журнал (живой поток)</h2>
+    <p class="muted">Служебные события приложения без текста пользователя: замены слов,
+       запросы к LLM, запуски и сбои. Записи приходят по WebSocket без обновления страницы.</p>
     <div class="row">
-      <button id="btn-save" class="primary">Сохранить</button>
-      <button id="btn-reload">Перечитать</button>
-    </div>
-    <p id="save-error" class="error" hidden></p>
-  </section>
-
-  <section class="card">
-    <h2>Журнал</h2>
-    <div class="row">
+      <select id="log-level">
+        <option value="">все уровни</option>
+        <option value="INFO">INFO и выше</option>
+        <option value="WARNING">WARNING и выше</option>
+        <option value="ERROR">только ERROR</option>
+      </select>
+      <label class="inline"><input type="checkbox" id="log-autoscroll" checked> автопрокрутка</label>
+      <button id="btn-log-pause">Пауза</button>
       <button id="btn-clear">Очистить вид</button>
       <span id="log-count" class="muted"></span>
     </div>
