@@ -83,6 +83,30 @@ try:
             "uvicorn.lifespan.on",
         ]
     )
+    # uvicorn[standard] (pyproject: extra web): HTTP-протокол на httptools
+    try:
+        import httptools  # noqa: F401
+
+        hiddenimports.append("uvicorn.protocols.http.httptools_impl")
+    except ImportError:
+        pass
+    # без websockets/wsproto uvicorn не поднимает маршрут /ws — живой
+    # журнал веб-консоли не работает
+    try:
+        import websockets  # noqa: F401
+
+        hiddenimports.extend(
+            ["websockets", "uvicorn.protocols.websockets.websockets_impl"]
+        )
+    except ImportError:
+        pass
+    # монитор ресурсов: psutil импортируется лениво в ResourceMonitor
+    try:
+        import psutil  # noqa: F401
+
+        hiddenimports.append("psutil")
+    except ImportError:
+        pass
     if WEB_DIR.is_dir():
         for web_file in sorted(WEB_DIR.iterdir()):
             datas.append((str(web_file), "pswitcher/webstatic"))
