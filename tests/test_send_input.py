@@ -233,3 +233,45 @@ class TestReplaceWord:
         # вторая сессия отменена ДО Backspace: стёрто только слово первой
         assert bs_calls == [3]
         assert typed == []
+
+
+class TestReplaceWordFocusGuard:
+    """Стирание отменяется, если фокус ушёл после триггера (#38).
+
+    Кликом мышью в другое поле между пробелом/хоткеем и фоновым
+    исполнением пользователь переносит каретку: Backspace стирали бы
+    чужой текст (Outlook 2016).
+    """
+
+    def _patched(self, monkeypatch, current_focus):
+        import pswitcher.win.send_input as si
+
+        calls: list[str] = []
+        monkeypatch.setattr(si, "send_backspaces", lambda count: calls.append(f"bs{count}"))
+        monkeypatch.setattr(si, "send_unicode", lambda text: calls.append(text))
+        monkeypatch.setattr(si, "get_focus_context", lambda: current_focus)
+        return si, calls
+
+    def test_focus_moved_aborts_before_backspaces(self, monkeypatch) -> None:
+        si, calls = self._patched(monkeypatch, current_focus=(77, 0, 0, 16))
+        ok = si.replace_word(6, "привет ", expected_focus=(11, 40, 2, 16))
+        assert ok is False
+        assert calls == []  # ни один Backspace не отправлен
+
+    def test_same_focus_erases_and_types(self, monkeypatch) -> None:
+        si, calls = self._patched(monkeypatch, current_focus=(11, 40, 2, 16))
+        ok = si.replace_word(6, "привет ", expected_focus=(11, 40, 2, 16))
+        assert ok is True
+        assert calls == ["bs6", "привет "]
+
+    def test_unknown_expected_focus_disables_guard(self, monkeypatch) -> None:
+        si, calls = self._patched(monkeypatch, current_focus=(77, 0, 0, 16))
+        ok = si.replace_word(6, "привет ", expected_focus=None)
+        assert ok is True
+        assert calls == ["bs6", "привет "]
+
+    def test_unknown_current_focus_disables_guard(self, monkeypatch) -> None:
+        si, calls = self._patched(monkeypatch, current_focus=None)
+        ok = si.replace_word(6, "привет ", expected_focus=(11, 40, 2, 16))
+        assert ok is True
+        assert calls == ["bs6", "привет "]

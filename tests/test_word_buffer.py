@@ -201,3 +201,77 @@ class TestSpaceSwallowTracker:
         # всё чисто: дальше пробелы проходят как обычно
         assert t.decide("down", VK_SPACE, requested=False) is False
         assert t.decide("up", VK_SPACE, requested=False) is False
+
+
+class TestFocusAwareBuffer:
+    """Сброс буфера слова по смене фокуса/прыжку каретки (#38)."""
+
+    def test_field_switch_clears_buffer(self) -> None:
+        """Клик в другое поле: в слове только символы после клика."""
+        hook = KeyboardHook()
+        hook._feed_buffer("down", ord("A"), (11, 0, 0, 16))
+        hook._feed_buffer("down", ord("B"), (11, 8, 0, 16))
+        # клик в поле «Тема» — другой hwnd фокуса
+        hook._feed_buffer("down", ord("C"), (77, 0, 0, 16))
+        word = hook._feed_buffer("down", VK_SPACE, (77, 8, 0, 16))
+        assert word == [ord("C")]
+
+    def test_breaker_right_after_click_returns_no_word(self) -> None:
+        """Пробел сразу после клика не отдаёт слово «до клика»."""
+        hook = KeyboardHook()
+        hook._feed_buffer("down", ord("A"), (11, 0, 0, 16))
+        word = hook._feed_buffer("down", VK_SPACE, (77, 0, 0, 16))
+        assert word is None  # буфер сброшен, on_breaker вернул пусто
+
+    def test_caret_jump_inside_same_field_clears_buffer(self) -> None:
+        """Клик внутри того же поля: каретка прыгнула — буфер сброшен."""
+        hook = KeyboardHook()
+        hook._feed_buffer("down", ord("A"), (11, 0, 0, 16))
+        hook._feed_buffer("down", ord("B"), (11, 8, 0, 16))
+        # клик на 200px правее/другой строкой — прыжок каретки
+        hook._feed_buffer("down", ord("C"), (11, 200, 40, 16))
+        word = hook._feed_buffer("down", VK_SPACE, (11, 208, 40, 16))
+        assert word == [ord("C")]
+
+    def test_typing_shift_does_not_clear_buffer(self) -> None:
+        """Обычный набор (каретка ползёт на символ) буфер не трогает."""
+        hook = KeyboardHook()
+        for i, vk in enumerate([ord("A"), ord("B"), ord("C")]):
+            hook._feed_buffer("down", vk, (11, i * 8, 0, 16))
+        word = hook._feed_buffer("down", VK_SPACE, (11, 24, 0, 16))
+        assert word == [ord("A"), ord("B"), ord("C")]
+
+    def test_backspace_shift_does_not_clear_buffer(self) -> None:
+        """Backspace двигает каретку назад на символ — это не «прыжок»."""
+        hook = KeyboardHook()
+        hook._feed_buffer("down", ord("A"), (11, 16, 0, 16))
+        hook._feed_buffer("down", ord("B"), (11, 24, 0, 16))
+        hook._feed_buffer("down", VK_BACK, (11, 16, 0, 16))
+        hook._feed_buffer("down", ord("C"), (11, 24, 0, 16))
+        word = hook._feed_buffer("down", VK_SPACE, (11, 32, 0, 16))
+        assert word == [ord("A"), ord("C")]
+
+    def test_unknown_focus_keeps_buffer(self) -> None:
+        """Контекст недоступен (не Windows) — буфер живёт как раньше."""
+        hook = KeyboardHook()
+        hook._feed_buffer("down", ord("A"), (11, 0, 0, 16))
+        hook._feed_buffer("down", ord("B"), None)
+        hook._feed_buffer("down", ord("C"), (11, 16, 0, 16))
+        word = hook._feed_buffer("down", VK_SPACE, (11, 24, 0, 16))
+        assert word == [ord("A"), ord("B"), ord("C")]
+
+    def test_none_then_context_is_first_note(self) -> None:
+        """После «неизвестно» первое успешное чтение — не смена фокуса."""
+        hook = KeyboardHook()
+        hook._feed_buffer("down", ord("A"), None)
+        hook._feed_buffer("down", ord("B"), (11, 0, 0, 16))
+        word = hook._feed_buffer("down", VK_SPACE, (11, 8, 0, 16))
+        assert word == [ord("A"), ord("B")]
+
+    def test_line_change_without_enter_clears_buffer(self) -> None:
+        """Клик на другую строку без Enter — буфер сброшен."""
+        hook = KeyboardHook()
+        hook._feed_buffer("down", ord("A"), (11, 0, 0, 16))
+        hook._feed_buffer("down", ord("B"), (11, 8, 20, 16))
+        word = hook._feed_buffer("down", VK_SPACE, (11, 16, 20, 16))
+        assert word == [ord("B")]

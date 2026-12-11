@@ -6,11 +6,16 @@ start() поднимает RuntimeError.
 Архитектура:
 - KeyboardHook крутит message loop в отдельном потоке;
 - WordBuffer накапливает физические VK/scan и отдаёт «слово» по разделителю;
-- активная раскладка читается через GetKeyboardLayout (foreground thread).
+- активная раскладка читается через GetKeyboardLayout (foreground thread);
+- на каждом keydown читается контекст фокуса (win/focus): смена поля
+  или прыжок каретки кликом мыши сбрасывает буфер — слово «до клика»
+  не должно стираться в новом месте (#38).
 
 Callback on_event возвращает True, когда событие нужно проглотить
 (не доставлять приложению) — так автозамена съедает пробел-инициатор,
 чтобы исключить гонку «исходный пробел vs инжектированные Backspace».
+Вместе со словом колбэк получает контекст фокуса (FocusContext):
+Runtime по нему сбрасывает «последнее слово» для Pause/AI (#38).
 """
 
 from __future__ import annotations
@@ -25,6 +30,12 @@ import time
 from collections.abc import Callable
 from ctypes import wintypes
 from typing import Any, Literal
+
+from pswitcher.win.focus import (
+    FocusChangeDetector,
+    FocusContext,
+    get_focus_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -275,16 +286,20 @@ class SpaceSwallowTracker:
 class KeyboardHook:
     """WH_KEYBOARD_LL в отдельном потоке + WordBuffer.
 
-    callback(event, word_vks | None) -> bool:
+    callback(event, word_vks | None, focus_ctx) -> bool:
       - на каждый down/up вызывается с event;
       - если на down сработал разделитель слова, word_vks — список VK слова
         (без самого разделителя);
+      - focus_ctx — контекст фокуса на keydown (FocusContext, None на
+        keyup и при недоступном WinAPI): смена поля/прыжок каретки
+        сбрасывают буфер ДО разделителя (#38);
       - возврат True проглатывает событие (приложение его не получит).
     """
 
     def __init__(
         self,
-        on_event: Callable[[KeyEvent, list[int] | None], bool] | None = None,
+        on_event: Callable[[KeyEvent, list[int] | None, FocusContext], bool]
+        | None = None,
         *,
         ignore_injected: bool = True,
         hung_timeout_ms: int = 50,
@@ -293,6 +308,8 @@ class KeyboardHook:
         self._ignore_injected = ignore_injected
         self._hung_timeout_ms = hung_timeout_ms
         self._buffer = WordBuffer()
+        #: сброс слова по смене фокуса/каретки (клики мышью между полями)
+        self._focus = FocusChangeDetector()
         self._thread: threading.Thread | None = None
         self._hook_id: int = 0
         self._proc: Any = None  # удерживаем ссылку на callback от GC
@@ -482,14 +499,22 @@ class KeyboardHook:
             with contextlib.suppress(Exception):
                 _cancel_active_replacement()
 
-        word_vks = self._feed_buffer(kind, event.vk)
+        focus_ctx: FocusContext = None
+        if kind == "down":
+            # контекст фокуса читается только на keydown: между нажатиями
+            # виден и клик, и переход в другое поле; keyup парный —
+            # положение фокуса не меняет и детектору не сообщается
+            with contextlib.suppress(Exception):
+                focus_ctx = get_focus_context()
+
+        word_vks = self._feed_buffer(kind, event.vk, focus_ctx)
 
         requested = False
         if self._on_event is not None:
             # не блокируем цепочку хуков дольше hung_timeout
             start = time.perf_counter()
             try:
-                requested = bool(self._on_event(event, word_vks))
+                requested = bool(self._on_event(event, word_vks, focus_ctx))
             finally:
                 elapsed_ms = (time.perf_counter() - start) * 1000
                 if elapsed_ms > self._hung_timeout_ms:
@@ -500,16 +525,25 @@ class KeyboardHook:
                     )
         return self._swallow.decide(kind, event.vk, requested)
 
-    def _feed_buffer(self, kind: EventKind, vk: int) -> list[int] | None:
+    def _feed_buffer(
+        self, kind: EventKind, vk: int, focus_ctx: FocusContext = None
+    ) -> list[int] | None:
         """Провести событие через буфер слова; вернуть слово по разделителю.
 
         Выделено из _handle: логика платформонезависима и покрыта тестами.
         Ctrl/Alt-сочетания (Ctrl+C, Ctrl+Alt+L) — команды: буфер сбрасывается,
         символ в слово не попадает. Shift не мешает набору (заглавные).
+
+        focus_ctx — контекст фокуса на keydown: между нажатиями сменилось
+        поле или каретка прыгнула кликом — буфер сбрасывается ДО события,
+        иначе автозамена стирала бы в новом месте слово, набранное
+        в старом (Outlook 2016: «Кому» -> «Тема» -> тело письма, #38).
         """
         word_vks: list[int] | None = None
         if kind == "down":
             with self._lock:
+                if self._focus.note(focus_ctx):
+                    self._buffer.clear()
                 if vk in _MODIFIERS:
                     self._mods_down.add(vk)
                 elif vk in _WORD_BREAKERS:

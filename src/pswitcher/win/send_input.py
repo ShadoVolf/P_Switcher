@@ -17,6 +17,8 @@ import sys
 import threading
 import time
 
+from pswitcher.win.focus import FocusContext, focus_matches, get_focus_context
+
 logger = logging.getLogger(__name__)
 
 # --- constants ---
@@ -314,11 +316,22 @@ def cancel_active_replacement() -> None:
             _active.cancel()
 
 
-def replace_word(char_count: int, new_text: str, *, delay_ms: float = 0) -> bool:
+def replace_word(
+    char_count: int,
+    new_text: str,
+    *,
+    delay_ms: float = 0,
+    expected_focus: FocusContext = None,
+) -> bool:
     """Стереть `char_count` символов и напечатать `new_text`.
 
     Возвращает True, если замена дошла до конца без отмены.
     delay_ms — пауза между backspace-блоком и печатью (обычно 0).
+    expected_focus — контекст фокуса в момент триггера (пробел/
+    хоткей): перед стиранием проверяется, что фокус и каретка
+    не ушли (клик мышью в другое поле между триггером и фоновым
+    исполнением — иначе Backspace стирали бы чужой текст, #38).
+    None — проверка выключена (контекст недоступен).
 
     Выполняется в фоновом потоке (никогда — в колбэке LL-хука):
     SendInput из потока хука блокирует ввод всей системы, пока
@@ -341,6 +354,17 @@ def replace_word(char_count: int, new_text: str, *, delay_ms: float = 0) -> bool
         with _replace_lock:
             if session.is_cancelled():
                 logger.info("замена отменена до стирания (пользователь печатает)")
+                return False
+            if not focus_matches(expected_focus, get_focus_context()):
+                # между триггером и стиранием пользователь увёл фокус
+                # (клик в другое поле/окно, редактор перерисовал каретку):
+                # Backspace попали бы в новое место — слово остаётся
+                # как набрано, замена молча отменяется (#38)
+                logger.info(
+                    "замена отменена: фокус ушёл после триггера "
+                    "(%d символов не стёрты)",
+                    char_count,
+                )
                 return False
             if char_count > 0:
                 send_backspaces(char_count)

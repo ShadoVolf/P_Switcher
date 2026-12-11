@@ -303,7 +303,7 @@ class TestAIAutoreplaceRealisticStream:
         runner = DeferredRunner()
         replaced: list[tuple[int, str]] = []
 
-        def _refuse(count: int, text: str) -> bool:
+        def _refuse(count: int, text: str, expected_focus: object = None) -> bool:
             replaced.append((count, text))
             return False
 

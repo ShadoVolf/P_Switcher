@@ -14,7 +14,7 @@ def _ports() -> RuntimePorts:
     return RuntimePorts(
         switch_layout=lambda lang: True,
         get_current_layout=lambda: None,
-        replace_word=lambda count, text: True,
+        replace_word=lambda count, text, expected_focus=None: True,
         copy_selection=lambda: None,
         paste_text=lambda text: True,
     )

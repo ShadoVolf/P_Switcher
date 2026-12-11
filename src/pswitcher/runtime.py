@@ -68,6 +68,7 @@ from pswitcher.core.translate import AITranslator
 from pswitcher.core.userdict import WordAddResult, default_dict_dir
 from pswitcher.core.vk_map import vks_to_word
 from pswitcher.core.wordjudge import AIWordJudge
+from pswitcher.win.focus import FocusChangeDetector, FocusContext
 from pswitcher.win.keyboard_hook import KeyboardHook
 
 logger = logging.getLogger(__name__)
@@ -81,14 +82,19 @@ class RuntimePorts:
     switch_layout: Callable[[Language], bool]
     #: текущая раскладка активного окна (None — неизвестна)
     get_current_layout: Callable[[], Language | None]
-    #: стереть char_count символов Backspace и напечатать text
-    replace_word: Callable[[int, str], bool]
+    #: стереть char_count символов Backspace и напечатать text;
+    #: keyword-аргумент expected_focus — контекст фокуса в момент
+    #: триггера: не совпал перед стиранием — замена отменяется (#38)
+    replace_word: Callable[..., bool]
     #: Ctrl+C и чтение выделенного (None — выделения нет)
     copy_selection: Callable[[], str | None]
     #: заменить выделение вставкой text (Ctrl+V)
     paste_text: Callable[[str], bool]
     #: имя exe активного окна (None — не определено)
     get_foreground_process: Callable[[], str | None] = lambda: None
+    #: контекст фокуса активного окна (hwnd фокуса + каретка); None —
+    #: недоступен (не Windows): проверки фокуса молча выключаются
+    get_focus_context: Callable[[], FocusContext] = lambda: None
     #: уведомление UI об изменении состояния (вкл/выкл автозамены)
     on_state_changed: Callable[[], None] | None = None
     #: показать окно подтверждения правок (асинхронно, из любого потока):
@@ -126,6 +132,7 @@ def default_key_protector() -> KeyProtector:
 def default_ports() -> RuntimePorts:
     """Порты для Windows; на других платформах вызовы поднимут RuntimeError."""
     from pswitcher.win import manual_ops
+    from pswitcher.win.focus import get_focus_context
     from pswitcher.win.keyboard_hook import get_foreground_layout_lang
     from pswitcher.win.layout_switch import switch_layout
     from pswitcher.win.send_input import replace_word
@@ -136,8 +143,8 @@ def default_ports() -> RuntimePorts:
     def _current() -> Language | None:
         return get_foreground_layout_lang()
 
-    def _replace(char_count: int, text: str) -> bool:
-        return replace_word(char_count, text)
+    def _replace(char_count: int, text: str, expected_focus: FocusContext = None) -> bool:
+        return replace_word(char_count, text, expected_focus=expected_focus)
 
     return RuntimePorts(
         switch_layout=_switch,
@@ -146,6 +153,7 @@ def default_ports() -> RuntimePorts:
         copy_selection=manual_ops.copy_selection,
         paste_text=manual_ops.paste_text,
         get_foreground_process=get_foreground_layout_process(),
+        get_focus_context=get_focus_context,
     )
 
 
@@ -292,6 +300,11 @@ class Runtime:
         #: запустившему замену, и не означает «пользователь печатает»
         #: (иначе AI-автозамена отменялась всегда ещё до ответа модели)
         self._input_seq: int = 0
+        #: детектор смены фокуса/каретки между нажатиями: «последнее
+        #: слово» (_last_word_vks) сбрасывается, когда пользователь
+        #: ушёл кликом в другое поле/место — иначе Pause и AI стирали
+        #: устаревшее слово в новой позиции (#38)
+        self._focus = FocusChangeDetector()
         #: single-flight AI-автозамены: одна фоновая задача и не более
         #: одного «письма»-запроса (последнее слово вытесняет предыдущее).
         #: Без этого каждое неизвестное слово плодило свой поток с
@@ -521,18 +534,27 @@ class Runtime:
         *,
         injected: bool = False,
         word_vks: list[int] | None = None,
+        focus_ctx: FocusContext = None,
     ) -> bool:
         """Обработать событие клавиатуры (вызывается из колбэка хука).
 
         Возврат True — событие проглотить: пробел, запустивший автозамену,
         не доходит до приложения, завершающий пробел печатается вместе
-        с заменой (нет гонки «исходный пробел vs Backspace»)."""
+        с заменой (нет гонки «исходный пробел vs Backspace»).
+
+        focus_ctx — контекст фокуса на keydown (None на keyup): смена
+        поля/прыжок каретки кликом сбрасывает «последнее слово» —
+        Pause/Ctrl+Pause не должны стирать слово, набранное в другом
+        месте (Outlook 2016: поля «Кому»/«Тема»/тело письма, #38)."""
         if injected:
             return False
         # keydown — «живой ввод»: отпускание (keyup) пробела — пара к
         # нажатию, запустившему автозамену, и отменой не считается
         if kind == "down":
             self._input_seq += 1
+            if self._focus.note(focus_ctx):
+                self._last_word_vks = None
+                self._last_word_spaced = False
         # в приложениях-исключениях никаких вмешательств:
         # события идут в матчер (состояние не ломаем), но действия подавляем
         app_excluded = self._app_excluded()
@@ -661,27 +683,38 @@ class Runtime:
         typed_len = len(result.typed)
         text = result.replacement + " "
         target = result.target_lang if result.action == "convert" else None
+        # контекст фокуса берётся здесь, в потоке хука: замена идёт
+        # в фоне, и перед стиранием win-слой сверит фокус с ним —
+        # клик между пробелом и исполнением отменяет стирание (#38)
+        focus = self._ports.get_focus_context()
         # в редакторе после замены не то, что было в буфере: последующее
         # Pause/Ctrl+Pause обязаны видеть реальное содержимое, иначе
         # стирали неверное число символов по устаревшему слову
         self._last_word_vks = None
         self._last_word_spaced = False
         self._run_async(
-            lambda: self._execute_autoreplace(typed_len, text, target)
+            lambda: self._execute_autoreplace(typed_len, text, target, focus)
         )
         # пробел всё равно проглочен — True
         return True
 
     def _execute_autoreplace(
-        self, char_count: int, text: str, target: Language | None
+        self,
+        char_count: int,
+        text: str,
+        target: Language | None,
+        expected_focus: FocusContext = None,
     ) -> None:
         """Фоновое исполнение автозамены: SendInput вне потока хука.
 
         Раскладка переключается после замены: раскладку надо поменять к
         моменту следующего слова пользователя, а текст замены
         печатается через KEYEVENTF_UNICODE и от раскладки не зависит.
+        expected_focus — контекст фокуса на момент пробела: если
+        пользователь кликнул в другое место до стирания, замена
+        отменяется в win-слое, слово остаётся как набрано (#38).
         """
-        ok = self._ports.replace_word(char_count, text)
+        ok = self._ports.replace_word(char_count, text, expected_focus=expected_focus)
         if not ok:
             logger.debug("автозамена отменена пользователем (%d символов)", char_count)
             return
@@ -789,11 +822,16 @@ class Runtime:
         if converted == word:
             logger.debug("convert_last_word: слово не меняется (%d букв)", len(word))
             return
+        # фокус сверяется перед стиранием: клик между хоткеем и задачей
+        # (даже в очередь run_async) не должен стирать слово в новом месте
+        focus = self._ports.get_focus_context()
         if self._last_word_spaced:
             # стереть слово и пробел, напечатать замену и пробел
-            self._ports.replace_word(len(word) + 1, converted + " ")
+            self._ports.replace_word(
+                len(word) + 1, converted + " ", expected_focus=focus
+            )
         else:
-            self._ports.replace_word(len(word), converted)
+            self._ports.replace_word(len(word), converted, expected_focus=focus)
         self._last_word_vks = None
 
     def convert_selection(self) -> None:
@@ -846,6 +884,9 @@ class Runtime:
         typed = vks_to_word(self._last_word_vks, lang)
         if not typed:
             return
+        # фокус до сетевого запроса: клик во время ответа LLM (до 30 с)
+        # не должен превращаться в стирание в новом месте (#38)
+        focus = self._ports.get_focus_context()
         fixed = self._ai_fix_word(typed)
         if fixed is None:
             return
@@ -853,9 +894,11 @@ class Runtime:
         if target != lang:
             self._ports.switch_layout(target)
         if self._last_word_spaced:
-            self._ports.replace_word(len(typed) + 1, fixed + " ")
+            self._ports.replace_word(
+                len(typed) + 1, fixed + " ", expected_focus=focus
+            )
         else:
-            self._ports.replace_word(len(typed), fixed)
+            self._ports.replace_word(len(typed), fixed, expected_focus=focus)
         self._last_word_vks = None
         logger.info("AI-исправление последнего слова выполнено")
 
@@ -944,11 +987,16 @@ class Runtime:
                         "AI-автозамена отменена: пользователь продолжил печатать"
                     )
                 else:
+                    # фокус до сетевого запроса: клик во время ответа LLM
+                    # отменяет стирание в win-слое (проверка перед Backspace)
+                    focus = self._ports.get_focus_context()
                     fixed = self._ai_fix_word(
                         typed, on_error=self._note_ai_failure
                     )
                     if fixed is not None and seq == self._input_seq:
-                        ok = self._ports.replace_word(len(typed) + 1, fixed + " ")
+                        ok = self._ports.replace_word(
+                            len(typed) + 1, fixed + " ", expected_focus=focus
+                        )
                         if ok:
                             self._last_word_vks = None
                             # раскладка — только после успешной замены:
@@ -1290,11 +1338,12 @@ class Runtime:
         if self._hook is not None and self._hook.is_running:
             return
         hook = KeyboardHook(
-            on_event=lambda event, word_vks: self.handle_event(
+            on_event=lambda event, word_vks, focus: self.handle_event(
                 event.kind,
                 event.vk,
                 injected=event.injected,
                 word_vks=word_vks,
+                focus_ctx=focus,
             )
         )
         hook.start()

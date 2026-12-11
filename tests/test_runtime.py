@@ -19,6 +19,10 @@ class FakePorts:
     current_calls: list[str] = dataclasses.field(default_factory=list)
     switch_calls: list[str] = dataclasses.field(default_factory=list)
     replacements: list[tuple[int, str]] = dataclasses.field(default_factory=list)
+    #: контекст фокуса, переданный каждой замене (expected_focus)
+    replace_focus: list[object] = dataclasses.field(default_factory=list)
+    #: контекст фокуса, который отдаёт порт get_focus_context
+    focus_ctx: tuple[int, int, int, int] | None = None
     copied: list[str | None] = dataclasses.field(default_factory=list)
     pasted: list[str] = dataclasses.field(default_factory=list)
     state_notifications: int = 0
@@ -41,6 +45,7 @@ class FakePorts:
             paste_text=self._paste,
             on_state_changed=self._notify,
             get_foreground_process=lambda: self.foreground_process,
+            get_focus_context=lambda: self.focus_ctx,
             show_confirmation=self._confirm if self.use_confirmation else None,
         )
 
@@ -52,8 +57,11 @@ class FakePorts:
         self.layout = lang  # type: ignore[assignment]
         return True
 
-    def _replace(self, count: int, text: str) -> bool:
+    def _replace(
+        self, count: int, text: str, expected_focus: object = None
+    ) -> bool:
         self.replacements.append((count, text))
+        self.replace_focus.append(expected_focus)
         return True
 
     def _copy(self) -> str | None:
@@ -232,7 +240,7 @@ class TestAutoreplace:
         ports = FakePorts()
         calls: list[tuple[int, str]] = []
 
-        def _fail_replace(count: int, text: str) -> bool:
+        def _fail_replace(count: int, text: str, expected_focus: object = None) -> bool:
             calls.append((count, text))
             return False  # «замена отменена»
 
@@ -649,3 +657,77 @@ class TestTemplatesAndClipboardWindow:
         hk = Hotkey.parse("Ctrl+`")
         assert hk.vk == 0xC0
         assert hk.to_spec() == "Ctrl+`"
+
+
+class TestFocusTracking:
+    """Сброс слова по смене фокуса/каретки и передача expected_focus (#38)."""
+
+    def test_last_word_dropped_after_field_switch(self) -> None:
+        """Клик в другое поле — «последнее слово» сброшено.
+
+        Outlook 2016: слово набрано в теле письма, клик в поле «Тема»,
+        затем Pause: без сброса стиралось бы устаревшее слово в «Теме».
+        """
+        runtime, fake = make_sync_runtime(settings=manual_settings())
+        runtime.handle_event("down", ord("G"), focus_ctx=(11, 0, 0, 16))
+        runtime.handle_event(
+            "down",
+            KEY_NAMES["space"],
+            word_vks=GHBDTN_VKS,
+            focus_ctx=(11, 8, 0, 16),
+        )
+        assert runtime.last_word() is not None
+        # клик в другое поле (другой hwnd фокуса) и любое нажатие после
+        runtime.handle_event("down", KEY_NAMES["pause"], focus_ctx=(77, 0, 0, 16))
+        # слова больше нет — стирать нечего
+        assert fake.replacements == []
+        assert runtime.last_word() is None
+
+    def test_last_word_kept_when_focus_steady(self) -> None:
+        """Обычный набор между соседними полями не сбрасывает слово."""
+        runtime, fake = make_sync_runtime(settings=manual_settings())
+        runtime.handle_event(
+            "down",
+            KEY_NAMES["space"],
+            word_vks=GHBDTN_VKS,
+            focus_ctx=(11, 8, 0, 16),
+        )
+        # «набор» в том же поле: каретка сдвинулась на ширину символа
+        runtime.handle_event("down", ord("X"), focus_ctx=(11, 15, 0, 16))
+        runtime.handle_event("down", KEY_NAMES["pause"], focus_ctx=(11, 22, 0, 16))
+        # слово всё ещё помнится и конвертируется
+        assert fake.replacements == [(7, "привет ")]
+
+    def test_autoreplace_passes_focus_context(self) -> None:
+        """Автозамена передаёт контекст фокуса в replace_word."""
+        fake = FakePorts(layout="en", focus_ctx=(11, 40, 2, 16))
+        runtime, _ = make_sync_runtime(ports=fake, settings=Settings())
+        runtime.handle_event(
+            "down", KEY_NAMES["space"], word_vks=GHBDTN_VKS, focus_ctx=(11, 40, 2, 16)
+        )
+        assert fake.replacements == [(6, "привет ")]
+        assert fake.replace_focus == [(11, 40, 2, 16)]
+
+    def test_pause_passes_focus_context(self) -> None:
+        """Ручная конвертация Pause передаёт контекст фокуса."""
+        fake = FakePorts(layout="en", focus_ctx=(3, 5, 7, 16))
+        runtime, _ = make_sync_runtime(ports=fake, settings=manual_settings())
+        runtime.handle_event(
+            "down",
+            KEY_NAMES["space"],
+            word_vks=GHBDTN_VKS,
+            focus_ctx=(3, 5, 7, 16),
+        )
+        runtime.handle_event("down", KEY_NAMES["pause"], focus_ctx=(3, 5, 7, 16))
+        assert fake.replace_focus == [(3, 5, 7, 16)]
+
+    def test_unknown_focus_context_is_forwarded_as_none(self) -> None:
+        """Порт не знает фокуса (не Windows) — в замене уходит None.
+
+        Проверка фокуса в win-слое по None отключается, замены не
+        блокируются.
+        """
+        runtime, fake = make_sync_runtime(settings=Settings())
+        runtime.handle_event("down", KEY_NAMES["space"], word_vks=GHBDTN_VKS)
+        assert fake.replacements == [(6, "привет ")]
+        assert fake.replace_focus == [None]
