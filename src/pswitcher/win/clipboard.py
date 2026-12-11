@@ -102,12 +102,12 @@ class HistoryEntry:
         if self.kind == "text" and self.text is not None:
             t = self.text.replace("\n", " ").strip()
             if len(t) > max_len:
-                return t[: max_len - 1] + "…"
+                return t[: max_len - 3] + "..."
             return t
         if self.kind == "image":
             size = dib_dimensions(self.image_bytes or b"")
             if size is not None:
-                return f"[изображение {size[0]}×{size[1]}]"
+                return f"[изображение {size[0]}x{size[1]}]"
             return "[изображение]"
         return "[пусто]"
 

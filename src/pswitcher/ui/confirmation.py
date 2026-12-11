@@ -34,10 +34,10 @@ _LABEL_MAX = 64
 
 def _preview(text: str) -> str:
     """Короткий фрагмент для подписи правки (с многоточием)."""
-    text = text.replace("\n", "⏎")
+    text = text.replace("\n", "\\n")
     if len(text) <= _LABEL_MAX:
         return text
-    return text[: _LABEL_MAX - 1] + "…"
+    return text[: _LABEL_MAX - 3] + "..."
 
 
 class ConfirmationDialog(QDialog):
@@ -128,7 +128,7 @@ class ConfirmationDialog(QDialog):
     def _edit_label(edit: EditSpan) -> str:
         """Подпись правки: что на что меняется."""
         if edit.original and edit.replacement:
-            return f"«{_preview(edit.original)}» → «{_preview(edit.replacement)}»"
+            return f"«{_preview(edit.original)}» -> «{_preview(edit.replacement)}»"
         if edit.original:
             return f"«{_preview(edit.original)}» — удалить"
         return f"вставить «{_preview(edit.replacement)}»"

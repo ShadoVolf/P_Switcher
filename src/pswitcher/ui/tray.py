@@ -236,15 +236,15 @@ class TrayIcon(QSystemTrayIcon):
             self._menu.addAction(to_dict)
 
         if self._open_connections is not None:
-            connections = QAction("Проверка подключений…", self._menu)
+            connections = QAction("Проверка подключений...", self._menu)
             connections.triggered.connect(self._open_connections)
             self._menu.addAction(connections)
         if self._open_settings is not None:
-            settings_action = QAction("Настройки…", self._menu)
+            settings_action = QAction("Настройки...", self._menu)
             settings_action.triggered.connect(self._open_settings)
             self._menu.addAction(settings_action)
         if self._open_clipboard is not None:
-            clipboard_action = QAction("Буфер обмена…", self._menu)
+            clipboard_action = QAction("Буфер обмена...", self._menu)
             clipboard_action.triggered.connect(self._open_clipboard)
             self._menu.addAction(clipboard_action)
 

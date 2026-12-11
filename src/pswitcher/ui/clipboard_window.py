@@ -1,6 +1,6 @@
 """Окно буфера обмена и шаблонов (Ctrl+`): история, поиск, вставка.
 
-История: текст и изображения, поиск по подстроке, закрепление (★),
+История: текст и изображения, поиск по подстроке, закрепление (*),
 удаление, множественный выбор; запись истории ведёт опрос в приложении
 (win/clipboard.ClipboardHistory, менеджеры паролей исключены).
 
@@ -38,7 +38,7 @@ from pswitcher.win.manual_ops import send_paste
 #: задержка перед Ctrl+V (фокус должен вернуться в вызвавшее приложение)
 PASTE_DELAY_MS = 200
 
-_PIN_MARK = "★"
+_PIN_MARK = "*"
 
 
 def _entry_icon(entry: HistoryEntry) -> QIcon | None:
@@ -73,7 +73,7 @@ class ClipboardWindow(QDialog):
         layout = QVBoxLayout(self)
 
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Поиск по истории…")
+        self._search.setPlaceholderText("Поиск по истории...")
         self._search.textChanged.connect(self.refresh)
         layout.addWidget(self._search)
 
@@ -132,7 +132,7 @@ class ClipboardWindow(QDialog):
             icon = _entry_icon(entry)
             if icon is not None:
                 item.setIcon(icon)
-            item.setToolTip(f"{entry.source_process or '?'} · {self._format_time(entry)}")
+            item.setToolTip(f"{entry.source_process or '?'} - {self._format_time(entry)}")
             self._history_list.addItem(item)
 
     def _refresh_templates(self) -> None:

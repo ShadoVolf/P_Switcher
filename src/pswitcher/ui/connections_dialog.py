@@ -31,7 +31,7 @@ from pswitcher.core.spellcheck import SpellcheckError
 from pswitcher.runtime import Runtime
 
 #: статусы строк
-STATUS_CHECKING = "проверяю…"
+STATUS_CHECKING = "проверяю..."
 STATUS_OK = "работает"
 STATUS_BLOCKED = "заблокировано (только внутренняя сеть)"
 STATUS_NOT_CONFIGURED = "не настроено"
@@ -257,7 +257,7 @@ class ConnectionsDialog(QDialog):
     def _set_row(self, row: int, ok: bool, status: str) -> None:
         item = self._tree.topLevelItem(row)
         if item is not None:
-            item.setText(1, ("✓ " if ok else "✗ ") + status)
+            item.setText(1, ("+ " if ok else "- ") + status)
 
     def _on_all_finished(self) -> None:
         self._refresh_btn.setEnabled(True)

@@ -119,7 +119,7 @@ class TranslateMenuController(QObject):
         ai_action = QAction("AI-коррекция выделенного", menu)
         ai_action.triggered.connect(self._runtime.ai_correct)
         menu.addAction(ai_action)
-        sys_action = QAction("Системное меню…", menu)
+        sys_action = QAction("Системное меню...", menu)
         sys_action.triggered.connect(self._forward_native_menu)
         menu.addAction(sys_action)
         self._menu = menu

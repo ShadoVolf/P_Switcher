@@ -58,7 +58,7 @@ from pswitcher.ui.workers import WordAddWorker, start_daemon
 ACTION_LABELS: dict[str, str] = {
     "convert_last_word": "Конвертация последнего слова",
     "convert_selection": "Конвертация выделенного текста",
-    "switch_layout": "Смена раскладки (EN↔RU)",
+    "switch_layout": "Смена раскладки (EN<->RU)",
     "toggle_autoreplace": "Вкл/выкл автопереключения",
     "check_typos": "Проверка опечаток (офлайн)",
     "check_spelling": "Проверка орфографии онлайн",
@@ -297,7 +297,7 @@ class SettingsDialog(QDialog):
         for value, label in (
             ("en", "на английский"),
             ("ru", "на русский"),
-            ("auto", "автоматически (русский ↔ английский)"),
+            ("auto", "автоматически (русский <-> английский)"),
         ):
             self._translate_target_combo.addItem(label, value)
         target = self._settings.translate.target_lang
@@ -366,7 +366,7 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         group_layout.addWidget(note)
         if self._open_connections is not None:
-            connections_btn = QPushButton("Проверить подключения…")
+            connections_btn = QPushButton("Проверить подключения...")
             connections_btn.clicked.connect(self._open_connections)
             group_layout.addWidget(connections_btn)
         layout.addWidget(group)
@@ -421,7 +421,7 @@ class SettingsDialog(QDialog):
         self._timeout_spin.setSuffix(" с")
         form.addRow("Таймаут:", self._timeout_spin)
         self._proxy_edit = QLineEdit()
-        self._proxy_edit.setPlaceholderText("http://… или socks5://…, пусто — без прокси")
+        self._proxy_edit.setPlaceholderText("http://... или socks5://..., пусто — без прокси")
         form.addRow("Прокси:", self._proxy_edit)
         self._log_prompts_check = QCheckBox(
             "Логировать запросы к LLM (промпты и ответы в консоль)"
@@ -584,7 +584,7 @@ class SettingsDialog(QDialog):
 
         layout = QFormLayout()
         self._dict_dir_edit = QLineEdit(self._settings.dict_dir)
-        browse = QPushButton("Обзор…")
+        browse = QPushButton("Обзор...")
         browse.clicked.connect(self._browse_dict_dir)
         row = QHBoxLayout()
         row.addWidget(self._dict_dir_edit)
@@ -617,7 +617,7 @@ class SettingsDialog(QDialog):
         self._word_worker = worker
         worker.finished.connect(self._show_word_added)
         start_daemon(worker.run)
-        self._new_word_status.setText("LLM проверяет слово…")
+        self._new_word_status.setText("LLM проверяет слово...")
 
     def _show_word_added(self, result: Any) -> None:
         """Результат LLM-отбора (в GUI-потоке): статус и очистка поля."""
@@ -664,7 +664,7 @@ class SettingsDialog(QDialog):
         self._key_edit.blockSignals(True)
         self._key_edit.clear()
         self._key_edit.setPlaceholderText(
-            "•••••• сохранён" if profile.api_key_encrypted else "ключ не задан"
+            "**** сохранён" if profile.api_key_encrypted else "ключ не задан"
         )
         self._key_edit.blockSignals(False)
         self._new_api_key = None
@@ -757,7 +757,7 @@ class SettingsDialog(QDialog):
         tester = ConnectionTester(corrector)
         tester.finished.connect(self._show_test_result)
         threading.Thread(target=tester.run, daemon=True).start()
-        self._test_status.setText("Проверяю подключение…")
+        self._test_status.setText("Проверяю подключение...")
 
     def _show_test_result(self, result: Any) -> None:
         ok, detail = bool(getattr(result, "ok", False)), getattr(result, "detail", "")

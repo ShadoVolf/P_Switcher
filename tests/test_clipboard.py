@@ -26,12 +26,20 @@ class TestHistoryEntry:
 
     def test_preview_long(self) -> None:
         e = HistoryEntry(kind="text", text="a" * 100)
-        assert e.preview(20).endswith("…")
+        assert e.preview(20).endswith("...")
         assert len(e.preview(20)) == 20
 
     def test_preview_image(self) -> None:
         e = HistoryEntry(kind="image")
         assert "изображение" in e.preview()
+
+    def test_preview_image_with_dimensions(self) -> None:
+        import struct
+
+        # BITMAPINFOHEADER: biSize=40, width=3, height=5
+        dib = struct.pack("<Iii", 40, 3, 5) + b"\0" * 40
+        e = HistoryEntry(kind="image", image_bytes=dib)
+        assert e.preview() == "[изображение 3x5]"  # обычная "x", не "×"
 
 
 class TestClipboardHistory:
