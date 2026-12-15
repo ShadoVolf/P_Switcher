@@ -247,6 +247,15 @@ def _prepare_incoming(incoming: dict[str, Any], runtime: Runtime) -> dict[str, A
       как это делает окно настроек: открытый ключ не должен попасть
       в config.json в открытом виде.
     """
+    masked_profile_indexes: set[int] = set()
+    ai = incoming.get("ai")
+    if isinstance(ai, dict):
+        profiles = ai.get("profiles")
+        if isinstance(profiles, list):
+            for index, profile in enumerate(profiles):
+                if isinstance(profile, dict) and profile.get("api_key_encrypted") == MASK:
+                    masked_profile_indexes.add(index)
+
     incoming = _unmask_incoming(incoming, runtime.settings)
     ai = incoming.get("ai")
     if not isinstance(ai, dict):
@@ -254,8 +263,10 @@ def _prepare_incoming(incoming: dict[str, Any], runtime: Runtime) -> dict[str, A
     profiles = ai.get("profiles")
     if not isinstance(profiles, list):
         return incoming
-    for profile in profiles:
+    for index, profile in enumerate(profiles):
         if not isinstance(profile, dict):
+            continue
+        if index in masked_profile_indexes:
             continue
         value = profile.get("api_key_encrypted")
         if not isinstance(value, str) or not value or value == MASK:
