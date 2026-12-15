@@ -110,9 +110,9 @@ try:
     if WEB_DIR.is_dir():
         for web_file in sorted(WEB_DIR.iterdir()):
             datas.append((str(web_file), "pswitcher/webstatic"))
-    print("P_Switcher.spec: веб-консоль включена в сборку (fastapi/uvicorn)")
+    print("P_Switcher.spec: web console enabled (fastapi/uvicorn)")
 except ImportError:
-    print("P_Switcher.spec: веб-консоль НЕ включена (нет fastapi/uvicorn)")
+    print("P_Switcher.spec: web console not included (fastapi/uvicorn missing)")
 
 a = Analysis(
     [str(ENTRY)],
